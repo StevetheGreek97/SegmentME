@@ -83,8 +83,8 @@ SegmentME allows you to define and manage segmentation classes for annotation.
 
 ## Running Inference
 SegmentME enables automated segmentation using deep learning models.
-1. Open the **Actions** menu.
-2. Select **Run Inference (YOLO)** or **Segment Anything (SAM)**.
+1. Open the **Model** menu.
+2. Select **Run Inference…** (or press **Ctrl+R**), then choose YOLO or SAM.
 3. Choose a model from the dropdown list. The YOLO list contains the models
    trained in this project (`trainings/.../weights/best.pt`) and any `.pt`
    files in the `models/yolo` folder; the SAM list contains the installed
