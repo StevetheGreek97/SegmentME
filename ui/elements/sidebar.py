@@ -29,7 +29,7 @@ class Sidebar(QWidget):
 
         # --- Root layout ----------------------------------------------------
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
 
         # Card container for a modern look
@@ -63,6 +63,9 @@ class Sidebar(QWidget):
 
         # Apply styles last
         self._apply_styles()
+        from ui import theme
+        if theme.notifier is not None:
+            theme.notifier.changed.connect(self._apply_styles)
 
         # Classes added, removed or recoloured anywhere (here, inference,
         # Import Annotations): refresh the list
@@ -80,8 +83,11 @@ class Sidebar(QWidget):
         dot.setFixedSize(8, 8)
         row.addWidget(dot, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        lbl = QLabel(text, self.card)
+        lbl = QLabel(text.upper(), self.card)       # small caps, spaced out
         lbl.setObjectName("SectionTitle")
+        font = lbl.font()
+        font.setLetterSpacing(font.SpacingType.AbsoluteSpacing, 1.2)
+        lbl.setFont(font)
         row.addWidget(lbl, 1)
 
         layout.addLayout(row)
@@ -145,7 +151,7 @@ class Sidebar(QWidget):
             on_toggle=self.toggle_dextr
         )
 
-        # SAM (model variant chosen in Settings -> SAM Model)
+        # SAM (model variant chosen in Settings -> Models)
         self.sam = self._create_toggle(
             icon="fa5s.robot",
             label="SAM",
@@ -258,7 +264,12 @@ class Sidebar(QWidget):
     def update_sam_tooltip(self):
         """Show the currently selected model variant in the SAM tooltip."""
         variant = sam_registry.get_selected_variant()
-        state = "" if sam_registry.is_available(variant) else ", not downloaded yet"
+        if sam_registry.is_available(variant):
+            state = ""
+        elif variant.key == sam_registry.CUSTOM_KEY:
+            state = ", file not found"
+        else:
+            state = ", not downloaded yet"
         self.sam.setToolTip(f"{get_tooltip('sam')}\nCurrent model: {variant.label}{state} "
                             f"(change in Settings -> Models)\nShortcut: {TOOL_KEYS['sam']}")
 
@@ -432,57 +443,43 @@ class Sidebar(QWidget):
     # ----------------------------------------------------------------------
     # Styles
     # ----------------------------------------------------------------------
-    def _apply_styles(self):
-        self.setStyleSheet("""
-        QWidget { font-size: 12.5px; }
+    def _apply_styles(self, _mode=None):
+        """Soft card, gradient primary buttons and active tool (ui/theme.py);
+        called again when the system switches light/dark."""
+        from ui import theme
+        c = theme.colours()
+        grad, grad_hover = theme.gradient(), theme.gradient(hover=True)
+        self.setStyleSheet(f"""
+        QWidget {{ font-size: 12.5px; }}
 
-        /* Buttons (existing) */
-        QPushButton {
-            border: 1px solid palette(Mid);
+        QFrame#SidebarCard {{ background: palette(alternate-base); border: none; border-radius: 14px; }}
+        QFrame#SidebarCard QLabel {{ background: transparent; }}
+        QLabel#SectionTitle {{ color: palette(placeholder-text); font-weight: 700; font-size: 10.5px; }}
+        QLabel#SectionDot {{ background: {grad}; border-radius: 4px; }}
+        QFrame#Separator {{ background: palette(mid); border: none; max-height: 1px; }}
+
+        QPushButton {{
+            border: none;
             border-radius: 10px;
             padding: 6px 10px;
-            color: palette(ButtonText);
-            background-color: palette(Button);
-        }
-        QPushButton:hover { background-color: palette(Midlight); }
-        QPushButton:pressed { background-color: palette(Dark); }
+            color: palette(button-text);
+            background-color: palette(base);      /* a step off the card in light and dark */
+        }}
+        QPushButton:hover {{ background-color: palette(midlight); }}
+        QPushButton:pressed {{ background-color: palette(dark); }}
 
-        /* Variants (existing) */
-        QPushButton[variant="primary"] {
-            background-color: rgba(56,132,255,220);
-            border: 1px solid rgba(56,132,255,220);
-            color: white;
-        }
-        QPushButton[variant="primary"]:hover {
-            background-color: rgba(56,132,255,240);
-        }
-        QPushButton[variant="danger"] {
-            background-color: rgba(220,40,60,200);
-            border: 1px solid rgba(220,40,60,220);
-            color: white;
-        }
-        QPushButton[variant="danger"]:hover {
-            background-color: rgba(220,40,60,220);
-        }
+        QPushButton[variant="primary"] {{ background: {grad}; color: white; font-weight: 600; }}
+        QPushButton[variant="primary"]:hover {{ background: {grad_hover}; }}
+        QPushButton[variant="danger"] {{
+            background-color: rgba(229, 72, 77, 0.16);
+            color: #e5484d;
+            font-weight: 600;
+        }}
+        QPushButton[variant="danger"]:hover {{ background-color: #e5484d; color: white; }}
 
-        /* === Toggle tools (NEW): default + checked (blue) === */
-        QPushButton[variant="toggle"] {
-            /* default/unchecked look */
-            background-color: palette(Button);
-            color: palette(ButtonText);
-            border: 1px solid palette(Mid);
-        }
-        QPushButton[variant="toggle"]:hover {
-            background-color: palette(Midlight);
-        }
-
-        /* Active tool turns blue */
-        QPushButton[variant="toggle"]:checked {
-            background-color: rgba(56,132,255,220);
-            border: 1px solid rgba(56,132,255,220);
-            color: white;
-        }
-        QPushButton[variant="toggle"]:checked:hover {
-            background-color: rgba(56,132,255,240);
-        }
+        /* Tools: quiet until active, then the accent gradient */
+        QPushButton[variant="toggle"] {{ background-color: palette(base); color: palette(button-text); }}
+        QPushButton[variant="toggle"]:hover {{ background-color: palette(midlight); }}
+        QPushButton[variant="toggle"]:checked {{ background: {grad}; color: white; font-weight: 600; }}
+        QPushButton[variant="toggle"]:checked:hover {{ background: {grad_hover}; }}
         """)

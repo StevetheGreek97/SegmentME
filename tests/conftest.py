@@ -65,7 +65,14 @@ def qapp():
     pytest_unconfigure)."""
     global _APP
     from PyQt6.QtWidgets import QApplication
-    _APP = QApplication.instance() or QApplication([])
+    _APP = QApplication.instance()
+    if _APP is None:
+        _APP = QApplication([])
+        import os
+        from ui import theme
+        # The look the app runs with (main.py); dark unless SEGMENTME_THEME=light,
+        # so the run does not depend on the computer's setting.
+        theme.apply(_APP, os.environ.get("SEGMENTME_THEME") or theme.DARK)
     yield _APP
 
 

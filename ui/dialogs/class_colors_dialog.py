@@ -1,5 +1,5 @@
 """
-Actions > Class Colours…: every class with its colour and number of masks;
+Project > Class Colours…: every class with its colour and number of masks;
 clicking a colour picks a new one (palette or Custom…). A colour that looks
 almost like another class's is allowed after a warning. The change shows
 at once on the image, in the table and the statistics, and is saved in the

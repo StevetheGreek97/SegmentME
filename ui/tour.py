@@ -52,7 +52,7 @@ def _sidebar(attr):
 
 
 def _panels(w, tab=None):
-    """Open File > Annotations (table + plots), optionally on a plot tab."""
+    """Open Project > Annotations Table (table + plots), optionally on a plot tab."""
     w.show_results()
     if tab is not None:
         w.statistics.tabs.setCurrentIndex(tab)
@@ -101,7 +101,7 @@ GETTING_STARTED = [
          "<b>Remove Selected</b> deletes the chosen class <i>and all its masks</i>. "
          "SegmentME asks first and makes a backup, so it can be undone with "
          "File → Restore Backup….<br><br>"
-         "Colours can be changed later in <b>Actions → Class Colours…</b>",
+         "Colours can be changed later in <b>Project → Class Colours…</b>",
          lambda w: [w.sidebar.add_class_button, w.sidebar.remove_class_button]),
     Step("The drawing tools",
          "Click a tool to switch it on. Click it again, or press <b>Q</b>, to switch "
@@ -144,10 +144,11 @@ GETTING_STARTED = [
          "with the brush (<b>[</b> and <b>]</b> change its size).",
          lambda w: w.image_display),
     Step("Your masks in numbers",
-         "<b>File → Annotations</b> opens a table of every mask on the image and "
+         "<b>Project → Annotations Table</b> opens a table of every mask on the image and "
          "statistics per class.<br><br>The File menu also imports more images and "
-         "annotations, exports your work, and restores backups.",
-         menu("File")),
+         "annotations, exports your work, restores backups, and opens the project "
+         "folder.",
+         menu("Project")),
     Step("That's it!",
          "<b>Your work saves itself</b>: every mask is stored the moment you make it, "
          "and backups are made automatically.<br><br>"
@@ -161,7 +162,7 @@ EDITING = [
          "Switch the drawing tools off first (press <b>Q</b>). Then:<br><br>"
          "• <b>Click a mask</b> to select it; click more masks to add them.<br>"
          "• Click an empty spot to clear the selection.<br><br>"
-         "Selected masks are also selected in the table (File → Annotations).",
+         "Selected masks are also selected in the table (Project → Annotations Table).",
          lambda w: w.image_display),
     Step("The mask menu",
          "With the tools off, <b>right-click</b> on the image to open the mask menu:<br><br>"
@@ -198,12 +199,12 @@ EDITING = [
 
 TABLE_AND_PLOTS = [
     Step("Table and plots",
-         "<b>File → Annotations</b> opens two panels on the right: a table of the masks "
+         "<b>Project → Annotations Table</b> opens two panels on the right: a table of the masks "
          "and plots. The next steps open them for you.",
-         menu("File")),
+         menu("Project")),
     Step("The table",
          "One row per mask on the image you are looking at: its image, ID, class, "
-         "<b>area</b>, <b>length</b> and <b>width</b>. With a scale set (Actions → Set "
+         "<b>area</b>, <b>length</b> and <b>width</b>. With a scale set (Project → Set "
          "Scale…) the sizes are in mm or µm, otherwise in pixels.<br><br>"
          "Click a column title to sort by it.",
          lambda w: w.annotations.table, lambda w: _panels(w)),
@@ -229,7 +230,7 @@ TABLE_AND_PLOTS = [
          "histogram: handy to spot a mask that is far too big or too small.",
          lambda w: w.statistics, lambda w: _panels(w, 2)),
     Step("Closing and exporting",
-         "Close a panel with its <b>×</b>; File → Annotations opens it again. Panels can "
+         "Close a panel with its <b>×</b>; Project → Annotations Table opens it again. Panels can "
          "be dragged to another side or out of the window.<br><br>"
          "For the numbers in Excel or R: <b>File → Export Morphometrics…</b>",
          menu("File")),
@@ -237,12 +238,12 @@ TABLE_AND_PLOTS = [
 
 INFERENCE = [
     Step("Finding masks automatically",
-         "<b>Actions → Run Inference</b> lets a model find the masks on all images of "
+         "<b>Model → Run Inference</b> lets a model find the masks on all images of "
          "the project for you.",
-         menu("Actions")),
+         menu("Model")),
     Step("Choosing a model",
          "In the window that opens, choose the kind of model:<br><br>"
-         "• <b>YOLO</b>: a model you trained yourself (Actions → Train Custom Model) "
+         "• <b>YOLO</b>: a model you trained yourself (Model → Train Custom Model) "
          "or one put in the models folder.<br>"
          "• <b>HiReS</b>: the same YOLO model, run piece by piece, for very large scans.<br>"
          "• <b>SAM</b>: outlines every object it sees, without classes. More SAM models "
@@ -266,46 +267,60 @@ TRAINING = [
          "carefully, the better it gets. A few dozen images is a good start."),
     Step("First: export the annotations",
          "Training reads your masks from an exported dataset: <b>File → Export "
-         "annotations</b>, format YOLO. If you forget, or changed masks since, "
+         "Annotations…</b>, format YOLO. If you forget, or changed masks since, "
          "SegmentME offers to do it for you when you start training.",
          menu("File")),
     Step("Start training",
-         "<b>Actions → Train Custom Model</b>. The top shows what it will learn from. "
+         "<b>Model → Train Custom Model</b>. The top shows what it will learn from. "
          "Choose the model size (<b>Nano</b> is fastest, <b>Extra large</b> most accurate "
          "but slow) and how many epochs (times it studies all images). <b>Start from</b> "
          "continues from a model you trained before. The other settings can stay as "
-         "they are; SegmentME remembers your choices.<br><br>The first training needs "
+         "they are; SegmentME remembers your choices.<br><br>Few images? On the "
+         "<b>Augmentation</b> tab, <b>Make extra training images</b> adds altered copies "
+         "of your training images: drag augmentations into the pipeline, set their "
+         "chance, and press <b>Preview…</b> to see them.<br><br>The first training needs "
          "the internet once, to download the starting model.",
-         menu("Actions")),
+         menu("Model")),
     Step("While it trains",
          "The Training Monitor shows the epoch, the time left, the best score so far "
          "and the curves. On an ordinary "
          "computer without a graphics card this can take hours. Leave it running.<br><br>"
          "<b>Stop</b> ends it early. The best model so far is kept."),
+    Step("How good is it?",
+         "When training finishes, <b>Test this model</b> (or later <b>Model → Test "
+         "Trained Model…</b>) tries it on annotated test images it never learned from. "
+         "You see how many objects it found, how many of its masks were right, which "
+         "classes get mixed up, and every test image with its mistakes marked; <b>Show in "
+         "SegmentME</b> opens one to look at or fix. <b>Settings</b> there sets the "
+         "confidence (use the one you use in Run Inference) and how strict it is; "
+         "<b>Save as PNG…</b> keeps the results as one picture to share.<br><br>"
+         "The test images come from your "
+         "export: give the <b>Test</b> share a few percent when you export.",
+         menu("Model")),
     Step("Use your model",
-         "The trained model appears in the list of <b>Actions → Run Inference</b>. "
+         "The trained model appears in the list of <b>Model → Run Inference</b>. "
          "Let it annotate the remaining images, correct its mistakes, and train again: "
          "each round it gets better.",
-         menu("Actions")),
+         menu("Model")),
 ]
 
 MEASURING = [
     Step("Set the scale",
          "To measure in mm or µm instead of pixels, SegmentME needs to know how big a "
-         "pixel is: <b>Actions → Set Scale…</b><br><br>"
+         "pixel is: <b>Project → Set Scale…</b><br><br>"
          "• <b>Draw on the image…</b> along something of known length (a ruler on "
          "the scan) and type its length.<br>"
          "• Or type the size of a pixel directly.<br>"
          "• Or use the resolution (DPI) stored in the image files.",
-         menu("Actions")),
+         menu("Project")),
     Step("The scale bar",
          "With a scale set, a scale bar appears in the corner of the image. It can be "
          "switched off in <b>View → Show Scale Bar</b>.",
          lambda w: w.image_display),
     Step("Sizes of your masks",
-         "<b>File → Annotations</b>: the table lists every mask with its area and "
+         "<b>Project → Annotations Table</b>: the table lists every mask with its area and "
          "length in real units, and the statistics show the sizes per class.",
-         menu("File")),
+         menu("Project")),
     Step("Export the measurements",
          "<b>File → Export Morphometrics…</b> saves one row per mask with all its "
          "measurements as a CSV file, ready for Excel or R. Choose which classes and "
@@ -326,7 +341,7 @@ IMPORT_EXPORT = [
          "shows what will happen before anything is changed.",
          menu("File")),
     Step("Exporting a dataset",
-         "<b>File → Export annotations</b> writes all masks as a dataset in YOLO or COCO "
+         "<b>File → Export Annotations</b> writes all masks as a dataset in YOLO or COCO "
          "format, split into training, validation and test images, into the project "
          "folder. Use it for training here or in other programs."),
 ]
@@ -348,7 +363,9 @@ SAFETY = [
          "classes, and image adjustments (brightness, contrast, gamma, saturation, "
          "auto-contrast, sharpen, invert, one colour channel). Only the view changes, "
          "never your files.<br><br>"
-         "<b>Settings → Models…</b> downloads and chooses the SAM models. Automatic "
+         "<b>Settings → Models…</b> downloads and chooses the SAM models, or uses your own "
+         "(e.g. a fine-tuned SAM, SAM2 or SAM3, or the SAM inside CellSAM: "
+         "<i>Custom SAM model → Choose file…</i>). Automatic "
          "update checks can be switched off here too.",
          menu("Settings")),
 ]

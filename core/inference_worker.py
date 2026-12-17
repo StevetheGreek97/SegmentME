@@ -413,7 +413,8 @@ def _detect_custom_family(model_path):
 
     Returns a key of _CUSTOM_RUNNERS, or None if unrecognized:
     * "sam2" -- SAM2/2.1 save format (a dict wrapping a "model" state dict),
-      covering official and fine-tuned checkpoints alike.
+      covering official and fine-tuned checkpoints alike, or a bare SAM2
+      state dict (torch.save(model.state_dict(), ...)).
     * "cellpose_sam" -- Cellpose 4 "cpsam" models: a raw state dict with a
       SAM ViT encoder ("encoder.*") plus Cellpose's readout head.
     """
@@ -428,6 +429,9 @@ def _detect_custom_family(model_path):
         return None
     if isinstance(ckpt.get("model"), dict):
         return "sam2"
+    if any(k.startswith("image_encoder.trunk.") for k in ckpt if isinstance(k, str)) \
+            and any(k.startswith("sam_mask_decoder.") for k in ckpt if isinstance(k, str)):
+        return "sam2"        # bare state dict, as most fine-tuning scripts save it
     if any(k.startswith("encoder.") for k in ckpt) and "out.weight" in ckpt:
         return "cellpose_sam"
     return None
@@ -560,7 +564,7 @@ def _run_sam(request):
         raise RuntimeError(
             f"Batch SAM inference only supports SAM2/2.1 models; "
             f"{variant.label if variant else variant_key!r} is interactive-only. "
-            "Pick a SAM2 variant in Settings -> SAM Model, or use the sidebar "
+            "Pick a SAM2 variant in Settings -> Models, or use the sidebar "
             "SAM tool for interactive SAM3 segmentation."
         )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

@@ -58,7 +58,7 @@ class SaveResultsDialog(QDialog):
 
         scale_note = QLabel(
             "Sizes are given in real units where the image has a scale (its own DPI, or "
-            "Actions > Set Scale…) and always in pixels too.")
+            "Project > Set Scale…) and always in pixels too.")
         scale_note.setWordWrap(True)
         scale_note.setStyleSheet("color: gray;")
 
@@ -143,7 +143,7 @@ def run_results_export(main_window, options: dict):
     text = f"Saved {result.rows:,} mask(s) to:\n{files}"
     if result.without_scale:
         text += (f"\n\n{result.without_scale} image(s) have no scale: their sizes are in pixels "
-                 f"only (Actions > Set Scale…).")
+                 f"only (Project > Set Scale…).")
     if result.skipped:
         text += f"\n\n{result.skipped} mask(s) without area were left out."
     logger.info("Saved measurements: %d rows to %s", result.rows, [str(p) for p in result.files])

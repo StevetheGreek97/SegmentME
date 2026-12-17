@@ -246,7 +246,7 @@ def test_window_backs_up_when_opened_and_after_changes(window, monkeypatch, qapp
     window._backup_if_changed()                            # nothing new since
     time.sleep(0.2)
     assert made == ["automatic"]
-    assert any(a.text() == "Restore Backup…" for a in window.menuBar().actions()[0].menu().actions())
+    assert any(a.text() == "Restore Backup…" for a in window.menu_bar.menu("File").actions())
 
 
 # ---------- 6. Same project twice ----------

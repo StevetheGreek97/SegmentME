@@ -66,6 +66,7 @@ jobs:
           # the SAM2 tool); HiReS without its numpy>=2 requirement.
           SAM2_BUILD_CUDA=0 python -m pip install "https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip"
           python -m pip install --no-deps "hireseg==1.2.0"
+          python -c "import sys, build; build.install_albumentations([sys.executable, '-m', 'pip', 'install'])"
           # DEXTR (the DEXTR tool; the main window imports it): not on PyPI,
           # installed from the DEXTR-SMe repo exactly as build.py does.
           python -c "import sys, build; build.install_dextr([sys.executable, '-m', 'pip', 'install'])"
@@ -73,3 +74,10 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -v -p no:cacheprovider
+
+      # The suite runs in the dark look; the windows again in the light one
+      # (the app follows the computer's light/dark setting, ui/theme.py).
+      - name: Run window tests in the light theme
+        env:
+          SEGMENTME_THEME: light
+        run: python -m pytest -q -p no:cacheprovider tests/test_theme.py tests/test_training_windows.py tests/test_main_window_images.py tests/test_tour.py

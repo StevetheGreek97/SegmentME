@@ -238,7 +238,10 @@ def writable_models_dir() -> Path:
 # Lookup
 # --------------------------------------------------------------------------
 def find_checkpoint(filename: str):
-    """Path of `filename` in the first search dir that has it, else None."""
+    """Path of `filename` in the first search dir that has it, else None.
+    An absolute path (the user's own custom model) is checked where it is."""
+    if Path(filename).is_absolute():
+        return Path(filename) if Path(filename).is_file() else None
     for directory in search_dirs():
         candidate = directory / filename
         if candidate.is_file():

@@ -117,11 +117,28 @@ if _installed("torchvision"):
 
 # The app's own worker entry points, dispatched from main.py.
 hiddenimports += ["core.inference_worker", "core.trainer.training_worker"]
+# Custom original-SAM / MobileSAM models (core/tools/sam1_loader.py, imported
+# lazily) are built with ultralytics' SAM 1 code: list just those modules, as
+# ultralytics.models.sam as a whole is skipped above. Importing them installs
+# nothing (the clip/timm checks sit inside SAM3 functions the app never calls).
+hiddenimports += ["core.tools.sam1_loader", "ultralytics.models.sam.build"] + [
+    f"ultralytics.models.sam.modules.{m}" for m in (
+        "sam", "encoders", "decoders", "tiny_encoder", "transformer", "blocks", "utils",
+        "memory_attention")]
 # HiReS modules the inference worker imports lazily (listed explicitly so a
 # refactor to dynamic imports can't silently drop them from the bundle).
 if _installed("hires"):
     hiddenimports += ["hires.processing.chunker", "hires.processing.predictor",
                       "hires.models.collection", "hires.operations.ops"]
+
+# Albumentations: the training worker reads every transform from the package
+# (core.trainer.augment.catalogue), so take all of it; albucore's compiled
+# helpers (stringzilla, simsimd) come with their own hooks or as plain modules.
+os.environ["NO_ALBUMENTATIONS_UPDATE"] = "1"      # no PyPI check while collecting
+for package in ("albumentations", "albucore"):
+    if _installed(package):
+        hiddenimports += collect_submodules(package)
+        datas += collect_data_files(package)
 
 # CUDA torch on Linux loads the CUDA runtime from separate nvidia-* wheels
 # (on Windows the DLLs sit inside torch/lib and the torch hook collects them).

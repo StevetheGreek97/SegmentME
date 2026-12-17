@@ -62,6 +62,9 @@ rm -rf "$DEXTR_TMP"
 # HiReS (tiled YOLO inference). --no-deps: it declares numpy>=2, but SegmentME
 # is pinned to numpy<2 for SAM3; the parts SegmentME uses work with numpy 1.26.
 pip install --quiet --no-cache-dir --no-deps "hireseg==1.2.0"
+# Albumentations (extra augmented training images). --no-deps: it asks for a
+# second OpenCV and numpy 2; what it needs is in requirements.txt.
+pip install --quiet --no-cache-dir --no-deps "albumentations==2.0.8" "albucore==0.0.24"
 
 # Model checkpoints live in models/ next to the app (see services/model_store.py).
 # Only SAM2 Tiny is fetched here; everything else can be downloaded from

@@ -365,7 +365,7 @@ class ImageDisplay(QGraphicsView):
 
     # ---------- Scale bar ----------
     def update_scale(self):
-        """Look up the current image's scale (Actions > Set Scale…) for the bar."""
+        """Look up the current image's scale (Project > Set Scale…) for the bar."""
         um = None
         main = self.parent
         if (not self.image_missing and getattr(main, "project_scale", None) is not None

@@ -40,6 +40,9 @@ rmdir /s /q "%DEXTR_TMP%"
 rem HiReS (tiled YOLO inference). --no-deps: it asks for numpy 2 or newer, but
 rem SegmentME stays below numpy 2 for SAM3; the parts SegmentME uses work with 1.26.
 pip install --quiet --no-cache-dir --no-deps "hireseg==1.2.0"
+rem Albumentations (extra augmented training images). --no-deps: it asks for a
+rem second OpenCV and numpy 2; what it needs is in requirements.txt.
+pip install --quiet --no-cache-dir --no-deps "albumentations==2.0.8" "albucore==0.0.24"
 
 rem Model checkpoints live in models\ next to the app. Only SAM2 Tiny is fetched
 rem here; everything else can be downloaded from Settings -> Models inside the app.

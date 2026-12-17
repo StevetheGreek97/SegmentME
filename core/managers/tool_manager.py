@@ -94,6 +94,9 @@ class ToolManager:
         if spec is not None and not ensure_model_available(self.parent, spec):
             logger.info("Tool %r not enabled: %s is not installed", tool, spec.label)
             return False
+        if tool == "sam":
+            # The prompt may have pointed a missing custom model at a new file.
+            spec = sam_registry.get_selected_variant()
 
         if tool in MODEL_TOOLS:
             return self._start_loading(tool, spec)
@@ -140,7 +143,15 @@ class ToolManager:
     def _start_loading(self, tool, spec):
         if tool == "sam":
             if spec.family == "sam3":
-                load = lambda: sam3_loader.load_sam3_predictor(torch.device("cpu"))  # noqa: E731
+                custom = spec.checkpoint if spec.key == sam_registry.CUSTOM_KEY else None
+                load = lambda: sam3_loader.load_sam3_predictor(torch.device("cpu"), custom)  # noqa: E731
+            elif spec.family == "sam1":
+                # An original SAM / MobileSAM the user brought (only ever custom);
+                # its predictor has SAM2's interface, so SamMasker2 runs it.
+                def load():
+                    from core.tools.sam1_loader import load_sam1_predictor
+                    return load_sam1_predictor("cpu", spec.checkpoint,
+                                               sam_registry.custom_prefix(spec))
             else:
                 load = lambda: load_predictor("cpu", spec)  # noqa: E731
             name = spec.label

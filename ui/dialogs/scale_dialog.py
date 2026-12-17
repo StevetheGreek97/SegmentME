@@ -1,5 +1,5 @@
 """
-Actions > Set Scale…: how big a pixel is (core/measure/scale.py).
+Project > Set Scale…: how big a pixel is (core/measure/scale.py).
 
 Images that store a real resolution (scans: 2400 DPI) use it; for the others
 the project scale applies, set by drawing along a ruler on the image or by

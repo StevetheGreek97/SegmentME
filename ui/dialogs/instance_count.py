@@ -4,6 +4,7 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtWidgets import QDockWidget, QVBoxLayout, QWidget, QTabWidget
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPalette
 
 from core.measure.cache import measure_cached
 from core.measure.morphometrics import to_units
@@ -28,30 +29,44 @@ class MaskStatisticsDock(QDockWidget):
 
         # Tab 1: All annotations
         self.all_plot_widget = pg.PlotWidget()
-        self.all_plot_widget.setBackground('w')
-        self.all_plot_widget.showGrid(x=True, y=True)
         self.all_plot_widget.setLabel('left', 'Instance Count')
         self.all_plot_widget.setLabel('bottom', 'Class Name')
         self.tabs.addTab(self.all_plot_widget, "All Images")
 
         # Tab 2: Current image annotations
         self.current_plot_widget = pg.PlotWidget()
-        self.current_plot_widget.setBackground('w')
-        self.current_plot_widget.showGrid(x=True, y=True)
         self.current_plot_widget.setLabel('left', 'Instance Count')
         self.current_plot_widget.setLabel('bottom', 'Class Name')
         self.tabs.addTab(self.current_plot_widget, "Current Image")
 
         # Tab 3: size distribution (length) per class, current image
         self.sizes_plot_widget = pg.PlotWidget()
-        self.sizes_plot_widget.setBackground('w')
-        self.sizes_plot_widget.showGrid(x=True, y=True)
         self.sizes_plot_widget.setLabel('left', 'Count')
         self.sizes_plot_widget.addLegend(offset=(-10, 10))
         self.tabs.addTab(self.sizes_plot_widget, "Sizes")
         self.tabs.currentChanged.connect(lambda _: self._refresh_sizes())
+        self._style_plots()
+        from ui import theme
+        if theme.notifier is not None:      # the system switched light/dark
+            theme.notifier.changed.connect(self._style_plots)
 
         self.refresh_plot()
+
+    def _style_plots(self, _mode=None):
+        """Charts on the window's own colours (ui/theme.py): no frame, no axis
+        lines, a soft grid and muted labels."""
+        pal = self.palette()
+        background = pal.color(QPalette.ColorRole.Base)
+        muted = pal.color(QPalette.ColorRole.PlaceholderText)
+        for plot in (self.all_plot_widget, self.current_plot_widget, self.sizes_plot_widget):
+            plot.setBackground(background)
+            plot.showGrid(x=False, y=True, alpha=0.12)
+            for axis in ("left", "bottom"):
+                ax = plot.getAxis(axis)
+                ax.setPen(pg.mkPen(QColor(0, 0, 0, 0)))
+                ax.setTextPen(pg.mkPen(muted))
+                ax.label.setDefaultTextColor(muted)
+            plot.setStyleSheet("border: none; border-radius: 10px;")
 
     def refresh_plot(self):
         """

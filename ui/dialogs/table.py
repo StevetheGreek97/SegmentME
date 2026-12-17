@@ -9,6 +9,7 @@ from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QModelIndex, QSortFilterProxyM
                           QItemSelection, QItemSelectionModel)
 from PyQt6.QtGui import QIcon, QPixmap, QColor
 
+import sqlite3
 import time
 from contextlib import contextmanager
 
@@ -323,7 +324,7 @@ class MaskResultsDock(QDockWidget):
         # Throttle/Coalesce refresh
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.timeout.connect(self._populate_table_impl)
+        self._refresh_timer.timeout.connect(self._refresh_from_timer)
 
         # --- Root container
         self.card = QWidget()
@@ -477,6 +478,18 @@ class MaskResultsDock(QDockWidget):
     def refresh_table(self, *_, delay_ms: int = 50):
         self._refresh_timer.start(delay_ms)
 
+    def _refresh_from_timer(self):
+        """The delayed refresh. Its database may have been closed meanwhile
+        (window closed while a refresh was pending): skip it instead of
+        letting the error reach Qt, which aborts the app for errors raised
+        in a timer."""
+        try:
+            self._populate_table_impl()
+        except sqlite3.ProgrammingError as exc:
+            if "closed database" not in str(exc):
+                raise
+            logger.info("Annotations table refresh skipped: the database was closed")
+
     # ------------------------------ Populate / Refresh (impl) ----------------
     def _populate_table_impl(self):
         stats = {}
@@ -610,10 +623,10 @@ class MaskResultsDock(QDockWidget):
     # ------------------------------ Styles -----------------------------------
     def _apply_styles(self):
         self.setStyleSheet("""
-        QWidget#DockCard {
-            background-color: palette(Base);
-            border: 1px solid palette(Mid);
-            border-radius: 12px;
+        QWidget#DockCard {          /* a soft raised card, like the sidebar (ui/theme.py) */
+            background-color: palette(alternate-base);
+            border: none;
+            border-radius: 14px;
         }
         QMenu {
             background-color: palette(Base);
@@ -624,7 +637,7 @@ class MaskResultsDock(QDockWidget):
         QMenu::item { padding: 6px 14px; }
         QMenu::item:selected {
             background-color: palette(Highlight);
-            color: palette(HighlightedText);
+            color: palette(highlighted-text);
         }
         QMenu::separator {
             height: 1px; margin: 4px 8px;
@@ -635,7 +648,7 @@ class MaskResultsDock(QDockWidget):
             border-radius: 8px;
             padding: 6px 8px;
             background-color: palette(Button);
-            color: palette(ButtonText);
+            color: palette(button-text);
         }
         QToolButton:hover { background-color: palette(Midlight); }
         QComboBox {
@@ -645,7 +658,7 @@ class MaskResultsDock(QDockWidget):
             background-color: palette(Base);
             color: palette(Text);
         }
-        QComboBox:hover { background-color: palette(AlternateBase); }
+        QComboBox:hover { background-color: palette(alternate-base); }
         QComboBox QAbstractItemView, QComboBox QAbstractItemView::viewport {
             background-color: palette(Base);
             color: palette(Text);
@@ -655,7 +668,7 @@ class MaskResultsDock(QDockWidget):
         QComboBox QAbstractItemView::item { padding: 6px 10px; }
         QComboBox QAbstractItemView::item:selected {
             background-color: palette(Highlight);
-            color: palette(HighlightedText);
+            color: palette(highlighted-text);
         }
         QComboBox::drop-down {
             subcontrol-origin: padding;
@@ -673,19 +686,19 @@ class MaskResultsDock(QDockWidget):
         }
         QLineEdit:focus {
             border: 1px solid palette(Highlight);
-            background-color: palette(AlternateBase);
+            background-color: palette(alternate-base);
         }
         QTableView, QAbstractItemView {
             background-color: palette(Base);
             color: palette(Text);
             selection-background-color: palette(Highlight);
-            selection-color: palette(HighlightedText);
-            alternate-background-color: palette(AlternateBase);
+            selection-color: palette(highlighted-text);
+            alternate-background-color: palette(alternate-base);
             gridline-color: palette(Mid);
         }
         QHeaderView::section {
             background-color: palette(Button);
-            color: palette(ButtonText);
+            color: palette(button-text);
             border: 0;
             padding: 4px 6px;
         }

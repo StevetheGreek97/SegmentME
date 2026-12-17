@@ -40,6 +40,11 @@ class TrainingSettings:
     auto_augment: str = "none"
     erasing: float = 0.4
     output_dir: str = None
+    # Extra augmented copies of the TRAINING split only, made before training
+    # (core.trainer.augment): {"copies": n, "steps": [...]} or None. Not a
+    # YOLO argument: the training worker pops it, makes the copies and adds
+    # them to the training images; validation and test are never copied.
+    offline_augment: dict = None
 
     def to_train_overrides(self) -> dict:
         """Keyword arguments for ultralytics' YOLO.train() (plus "model",

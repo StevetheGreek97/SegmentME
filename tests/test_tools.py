@@ -552,7 +552,7 @@ def test_tool_buttons_show_their_keys(win):
         assert f"Shortcut: {k}" in btn.toolTip()
 
 
-# ------------------------------------------------------------------ Actions > Class Colours…
+# ------------------------------------------------------------------ Project > Class Colours…
 def _pick(monkeypatch, hex_color):
     """The colour picker chooses `hex_color` (as a click on it would)."""
     from PyQt6.QtWidgets import QDialog
@@ -608,7 +608,7 @@ def test_class_colours_window_from_the_actions_menu(win, qapp, monkeypatch):
     from ui.dialogs import class_colors_dialog as ccd
     opened = []
     monkeypatch.setattr(ccd.ClassColorsDialog, "exec", lambda self: opened.append(self) or 1)
-    actions = {a.text(): a for a in win.menuBar().actions()[1].menu().actions()}
+    actions = {a.text(): a for a in win.menu_bar.menu("Project").actions()}
     actions["Class Colours…"].trigger()
     assert opened and opened[0].swatches == {}              # no classes yet: says so
 

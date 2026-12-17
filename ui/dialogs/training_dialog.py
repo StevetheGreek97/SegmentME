@@ -1,8 +1,12 @@
 """
-Train Custom Model: the settings window (Actions -> Train Custom Model).
+Train Custom Model: the settings window (Model -> Train Custom Model).
 
 Two tabs, Training and Augmentation, with plain-language labels and a short
-explanation under each group; the YOLO option name is in each tooltip. A
+explanation under each group; the YOLO option name is in each tooltip. The
+Augmentation tab can also make extra altered copies of the training images
+with Albumentations before training (ui.dialogs.augment_steps,
+core.trainer.augment): the steps in order, each with its chance, and the
+number of copies per image. Only the training split is copied. A
 summary at the top shows what the model will learn from (annotated images,
 masks per class) and whether the exported dataset is up to date.
 
@@ -11,6 +15,7 @@ defaults" brings back YOLO's own. "Start from" can continue from a model
 trained earlier in this project or any .pt file the user browses for (a detection-only model is refused: training here
 makes segmentation models).
 """
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -22,8 +27,11 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from core.trainer import augment
 from core.trainer.trainer_settings import TrainingSettings
 from services import hardware, model_store
+from services.image_io import read_image
+from ui.dialogs.augment_steps import AugmentPipelineEditor, show_preview
 from services.logger import get_logger
 
 logger = get_logger(__name__)
@@ -34,11 +42,17 @@ BROWSE = "__browse__"        # itemData of "Browse for a model (.pt)…" in Star
 
 # (file, label) -- the model the training starts from
 MODELS = [
-    ("yolo11n-seg.pt", "YOLO11 Nano · fastest"),
+    ("yolo26n-seg.pt", "YOLO26 Nano · newest, fastest"),
+    ("yolo26s-seg.pt", "YOLO26 Small"),
+    ("yolo26m-seg.pt", "YOLO26 Medium"),
+    ("yolo26l-seg.pt", "YOLO26 Large"),
+    ("yolo26x-seg.pt", "YOLO26 Extra large · most accurate, slowest"),
+    None,
+    ("yolo11n-seg.pt", "YOLO11 Nano"),
     ("yolo11s-seg.pt", "YOLO11 Small"),
     ("yolo11m-seg.pt", "YOLO11 Medium"),
     ("yolo11l-seg.pt", "YOLO11 Large"),
-    ("yolo11x-seg.pt", "YOLO11 Extra large · most accurate, slowest"),
+    ("yolo11x-seg.pt", "YOLO11 Extra large"),
     None,
     ("yolov8n-seg.pt", "YOLOv8 Nano"),
     ("yolov8s-seg.pt", "YOLOv8 Small"),
@@ -188,15 +202,15 @@ def tooltip_html(argument, default, description):
             f"<p style='margin-top:4px'>{description}</p>")
 
 STYLE = """
-QFrame#summary {
-    border: 1px solid palette(mid);
-    border-radius: 8px;
-    background: palette(base);
+QFrame#summary {          /* soft raised cards: no outline, a step lighter than the window */
+    border: none;
+    border-radius: 12px;
+    background: palette(alternate-base);
 }
-QFrame#card {             /* outlined, not filled: the input boxes keep their own colour */
-    border: 1px solid palette(mid);
-    border-radius: 8px;
-    background: transparent;
+QFrame#card {
+    border: none;
+    border-radius: 12px;
+    background: palette(alternate-base);
 }
 QFrame#card QLabel, QFrame#summary QLabel { background: transparent; border: none; }
 QLabel[role="section"] { font-weight: 600; font-size: 14px; }
@@ -326,6 +340,7 @@ class TrainingDialog(QDialog):
         self._load_remembered()
         self.update_output_path()
         self.update_class_weights()
+        self.update_augment_estimate()
         logger.info("Training dialog opened (device: %s)", self.device_info.label)
 
     # ------------------------------------------------------------- summary
@@ -365,6 +380,9 @@ class TrainingDialog(QDialog):
         self._classes = classes
         if hasattr(self, "class_weights_label"):
             self.update_class_weights()
+        if hasattr(self, "aug_estimate"):
+            self._training_images = None           # an export may have changed the split
+            self.update_augment_estimate()
         masks = sum(n for _name, _color, n in classes)
         used = [c for c in classes if c[2] > 0]
         self.summary_headline.setText(
@@ -460,6 +478,8 @@ class TrainingDialog(QDialog):
         for box in page.findChildren(QAbstractSpinBox):
             box.setFixedWidth(NUMBER_WIDTH)
         for combo in page.findChildren(QComboBox):
+            if combo.property("ownWidth"):
+                continue
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
 
     def _add_tooltips(self):
@@ -532,6 +552,12 @@ class TrainingDialog(QDialog):
         if not info.fast:
             form.addRow(_muted(QLabel("Training on the CPU is slow: expect hours for 100 "
                                       "epochs. A smaller model or image size helps.")))
+            reason = hardware.why_no_gpu()
+            if reason:
+                self.no_gpu_label = _muted(QLabel(reason))
+                self.no_gpu_label.setWordWrap(True)
+                form.addRow(self.no_gpu_label)
+                logger.info("No GPU for training: %s", reason)
 
         form = self._card(grid, "Class balance", "Makes rare classes count more when the model "
                           "learns which class an object is. 0.3–0.5 suits strongly unbalanced data.")
@@ -544,7 +570,7 @@ class TrainingDialog(QDialog):
         self.cls_pw.valueChanged.connect(self.update_class_weights)
 
         form = self._card(grid, "Save as", "Trained models are kept in the project's trainings "
-                          "folder and appear in Actions → Run Inference.")
+                          "folder and appear in Model → Run Inference.")
         validator = QRegularExpressionValidator(NAME_PATTERN, self)
         self.project_name = QLineEdit()
         self.project_name.setValidator(validator)
@@ -667,9 +693,14 @@ class TrainingDialog(QDialog):
     # ------------------------------------------------------ augmentation tab
     def _build_augment_tab(self):
         grid = _CardGrid()
-        intro = _muted(QLabel("During training each image is shown slightly changed (colour, "
-                              "position, flipped…), so the model copes with images that are "
-                              "not exactly like yours."))
+        self._build_extra_copies(grid)
+
+        heading = QLabel("Changes while training")
+        heading.setProperty("role", "section")
+        grid.add(heading, wide=True)
+        intro = _muted(QLabel("During training each image is also shown slightly changed "
+                              "(colour, position, flipped…), so the model copes with images "
+                              "that are not exactly like yours."))
         grid.add(intro, wide=True)
 
         def prob():
@@ -710,6 +741,106 @@ class TrainingDialog(QDialog):
         self._folding_card(grid, "More mixing and effects", self._build_advanced_augment)
         self._size_fields(grid)
         return grid
+
+    def _build_extra_copies(self, grid):
+        form = self._card(
+            grid, "Make extra training images",
+            "Before training starts, Albumentations makes altered copies of every annotated "
+            "image in the training split, and the model learns from the originals and the "
+            "copies. Validation and test images are never copied, so the scores stay honest. "
+            "Drag augmentations from the list into the pipeline; they run from top to bottom, "
+            "each tile holds its chance and its arguments.",
+            wide=True)
+        self.aug_copies = QSpinBox()
+        self.aug_copies.setRange(0, augment.MAX_COPIES)
+        self.aug_copies.setSpecialValueText("Off")
+        self.aug_copies.setToolTip("How many altered copies each training image gets "
+                                   "(Off = no extra images)")
+        self.aug_estimate = _muted(QLabel())
+        form.addRow("Copies per image:", self.aug_copies)
+        form.addRow(self.aug_estimate)
+        self.aug_steps = AugmentPipelineEditor()
+        form.addRow(self.aug_steps)
+        self.aug_preview_button = QPushButton("Preview…")
+        self.aug_preview_button.setAutoDefault(False)
+        self.aug_preview_button.setToolTip("See copies of one of your annotated images made "
+                                           "with these steps")
+        self.aug_preview_button.clicked.connect(self.preview_augmentation)
+        self.aug_steps.buttons.insertWidget(0, self.aug_preview_button)
+        self._training_images = None
+        self.aug_copies.valueChanged.connect(self.update_augment_estimate)
+        self.aug_steps.changed.connect(self.update_augment_estimate)
+
+    def training_image_count(self):
+        """Annotated images in the exported training split, or None before an export."""
+        if self._training_images is None:
+            try:
+                self._training_images = len(augment.training_images(self.project_root))
+            except OSError:
+                return None
+        return self._training_images
+
+    def update_augment_estimate(self):
+        copies = self.aug_copies.value()
+        if not copies:
+            self.aug_estimate.setText("Off: no extra images are made.")
+            return
+        if not self.aug_steps.steps():
+            self.aug_estimate.setText("Add at least one step below.")
+            return
+        count = self.training_image_count()
+        if count:
+            self.aug_estimate.setText(f"{count:,} training images × {copies} = "
+                                      f"{count * copies:,} extra images")
+        else:
+            self.aug_estimate.setText(f"Each annotated training image gets {copies} "
+                                      f"cop{'ies' if copies > 1 else 'y'}.")
+
+    def augment_samples(self, limit=6):
+        """[(name, rgb, [(class id, polygon px)])]: a few annotated images of the
+        project at training size, for the preview."""
+        import cv2
+        import numpy as np
+        state = self.parent.state_manager
+        paths = {Path(p).stem: p for p in (state.image_paths or [])}
+        try:
+            names = [r[0] for r in state.db.fetch_all(
+                "SELECT DISTINCT image_name FROM masks ORDER BY RANDOM() LIMIT ?", (limit * 2,))]
+        except Exception:
+            logger.exception("Augmentation preview: could not list the annotated images")
+            return []
+        samples = []
+        for name in names:
+            if name not in paths or len(samples) >= limit:
+                continue
+            bgr = read_image(paths[name])
+            if bgr is None:
+                continue
+            small = augment.fit(bgr, self.imgsz_box.value())
+            scale = np.array([small.shape[1] / bgr.shape[1], small.shape[0] / bgr.shape[0]],
+                             np.float32)
+            objects = []
+            for _id, polygon, class_name, _area in state.mask_manager.load_masks(name):
+                idx = state.class_manager.get_idx_by_name(class_name)
+                if idx is not None and len(polygon) >= 3:
+                    objects.append((idx - 1, np.asarray(polygon, np.float32) * scale))
+            if objects:
+                samples.append((name, cv2.cvtColor(small, cv2.COLOR_BGR2RGB), objects))
+        return samples
+
+    def preview_augmentation(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            samples = self.augment_samples()
+            classes = self.parent.state_manager.class_manager
+            colors = {}
+            for name, color, _n in getattr(self, "_classes", []):
+                idx = classes.get_idx_by_name(name)
+                if idx is not None:
+                    colors[idx - 1] = color
+        finally:
+            QApplication.restoreOverrideCursor()
+        return show_preview(self, samples, self.aug_steps.steps(), colors)
 
     def _build_advanced_augment(self, vbox):
         row = QHBoxLayout()
@@ -773,6 +904,8 @@ class TrainingDialog(QDialog):
         for name, value in DEFAULTS.items():
             self._set(name, value)
         self.start_from.setCurrentIndex(0)
+        self.aug_copies.setValue(augment.DEFAULT_COPIES)
+        self.aug_steps.set_steps(augment.DEFAULT_STEPS)
         logger.info("Training settings reset to the defaults")
 
     def _load_remembered(self):
@@ -784,6 +917,13 @@ class TrainingDialog(QDialog):
                 if s.contains(name):
                     self._set(name, s.value(name))
             start_from = s.value("start_from", "") or ""
+            if s.contains("aug_copies"):
+                try:
+                    self.aug_copies.setValue(int(s.value("aug_copies")))
+                except (TypeError, ValueError):
+                    logger.warning("Training dialog: ignored the remembered aug_copies")
+            if s.contains("aug_steps"):
+                self.aug_steps.set_steps(s.value("aug_steps"))
         finally:
             s.endGroup()
         if start_from and Path(start_from).is_file():             # still there?
@@ -800,6 +940,8 @@ class TrainingDialog(QDialog):
             for name in self._widgets():
                 s.setValue(name, self._get(name))
             s.setValue("start_from", self.start_from.currentData() or "")
+            s.setValue("aug_copies", self.aug_copies.value())
+            s.setValue("aug_steps", json.dumps(self.aug_steps.steps()))
         finally:
             s.endGroup()
         s.sync()
@@ -835,6 +977,8 @@ class TrainingDialog(QDialog):
         annotations). Offer to export when that was never done, or when the
         masks changed after the last export (it would train on old masks)."""
         self._snap_image_size()
+        if not self._augmentation_ready():
+            return
         missing = self.validate_project_structure(self.project_root)
         if missing:
             logger.info("Training needs an export first; missing %s", missing)
@@ -857,6 +1001,31 @@ class TrainingDialog(QDialog):
             return                                   # export cancelled or failed
         self.remember()
         self.accept()
+
+    def _augmentation_ready(self) -> bool:
+        """Extra copies asked for: there are steps, and Albumentations is there."""
+        if not self.aug_copies.value():
+            return True
+        problem = None
+        errors = self.aug_steps.errors() if augment.available() is None else []
+        if not self.aug_steps.steps():
+            problem = ("Add at least one step under Make extra training images, or set "
+                       "Copies per image to Off.")
+        elif errors:
+            index, step, message = errors[0]
+            self.aug_steps.select(index)
+            problem = (f"Step {index + 1} ({step['op']}) has values Albumentations does not "
+                       f"accept:\n\n{message}\n\nChange them, remove the step, or set Copies "
+                       "per image to Off.")
+        elif augment.available():
+            problem = (f"{augment.available()}\n\nSet Copies per image to Off to train "
+                       "without the extra images.")
+        if problem:
+            logger.info("Training not started: %s", problem)
+            self.tabs.setCurrentWidget(self.augment_tab)
+            QMessageBox.warning(self, "Extra Training Images", problem)
+            return False
+        return True
 
     def _ask_export(self, title, text, export_label, skip_label):
         """True after exporting, False when skipped (skip_label), None on Cancel."""
@@ -926,6 +1095,8 @@ class TrainingDialog(QDialog):
             **{k: (getattr(self, k).currentText() if isinstance(getattr(self, k), QComboBox)
                    else getattr(self, k).value()) for k in AUGMENT_KEYS},
             output_dir=str(output_dir),
+            offline_augment=({"copies": self.aug_copies.value(), "steps": self.aug_steps.steps()}
+                             if self.aug_copies.value() else None),
         )
         logger.info("Training settings: model=%s epochs=%s imgsz=%s batch=%s device=%s -> %s",
                     settings.model, settings.epochs, settings.imgsz, settings.batch,

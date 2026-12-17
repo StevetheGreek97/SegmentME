@@ -147,7 +147,8 @@ def system_report() -> str:
                     add(f"GPU {i}", f"{props.name}, {_gb(props.total_memory)} "
                                     f"(CUDA {torch.version.cuda})")
             else:
-                add("GPU", "none usable (CPU only)")
+                from services.hardware import why_no_gpu
+                add("GPU", f"none usable (CPU only): {why_no_gpu() or 'no CUDA on this OS'}")
         except Exception as exc:
             add("GPU", f"check failed ({exc})")
     for dist in ("numpy", "opencv-python", "opencv-python-headless", "ultralytics", "shapely"):

@@ -97,7 +97,7 @@ SegmentME enables automated segmentation using deep learning models.
 ---
 
 ## Viewing & Editing Masks
-- Open **File > Show Results** to view all masks for the current image.
+- Open **Project > Annotations Table** to view all masks for the current image.
 - Select a mask entry in the table to highlight it in the image display.
 - Double-click the class name in the table to rename it.
 - Press **Delete** to remove selected masks.
@@ -106,7 +106,7 @@ SegmentME enables automated segmentation using deep learning models.
 
 ## Exporting Annotations
 SegmentME supports exporting segmentation masks in **YOLO format**.
-- Open **File > Export Results**.
+- Open **File > Export Annotations**.
 - Choose a folder for saving the YOLO annotation files.
 - The application generates `.txt` files with segmentation data and a `data.yaml` file containing class mappings.
 

@@ -122,7 +122,7 @@ def test_deleting_a_linked_project_keeps_the_originals(window, tmp_path, origina
 
 
 def _menu_action(window, text):
-    for action in window.menuBar().actions()[0].menu().actions():
+    for action in window.menu_bar.menu("File").actions():
         if action.text() == text:
             return action
     raise AssertionError(f"no File menu entry {text!r}")
@@ -193,9 +193,40 @@ def test_import_annotations_needs_data_yaml(window, tmp_path, monkeypatch, no_po
 
 
 def test_menu_has_import_images_and_import_annotations(window):
-    texts = [a.text() for a in window.menuBar().actions()[0].menu().actions()]
-    assert "Import Images" in texts and "Import Annotations…" in texts
+    texts = [a.text() for a in window.menu_bar.menu("File").actions()]
+    assert "Import Images…" in texts and "Import Annotations…" in texts
     assert not any("with Annotations" in t for t in texts)
+
+
+def test_open_project_folder_opens_the_project_root(window, tmp_path, monkeypatch):
+    from PyQt6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl",
+                        staticmethod(lambda url: opened.append(url.toLocalFile()) or True))
+    _menu_action(window, "Open Project Folder").trigger()
+    assert [os.path.normpath(p) for p in opened] == [str(tmp_path / "proj")]
+
+
+def test_open_project_folder_warns_when_the_folder_is_gone(window, monkeypatch, no_popups):
+    from PyQt6.QtGui import QDesktopServices
+    from PyQt6.QtWidgets import QMessageBox
+    opened, warned = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl",
+                        staticmethod(lambda url: opened.append(url) or True))
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[1])))
+    monkeypatch.setattr(window.menu_bar, "project_folder", lambda: None)
+    assert window.menu_bar.open_project_folder() is False
+    assert opened == [] and warned == ["Open Project Folder"]
+
+
+def test_open_project_folder_says_where_it_is_when_it_cannot_open(window, monkeypatch, no_popups):
+    from PyQt6.QtGui import QDesktopServices
+    from PyQt6.QtWidgets import QMessageBox
+    warned = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: False))
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[2])))
+    assert window.menu_bar.open_project_folder() is False
+    assert warned and "proj" in warned[0]
 
 
 # --------------------------------------------------------------------------
@@ -434,7 +465,7 @@ def test_table_shows_mm_and_sorts_numbers(window, tmp_path, qapp):
 
 
 def test_set_scale_by_typing_and_by_ruler(window, tmp_path, qapp, monkeypatch):
-    """The real flow, through Actions > Set Scale… (the window must survive
+    """The real flow, through Project > Set Scale… (the window must survive
     being hidden while the ruler is drawn: it used to be closed by that)."""
     import json
     from PyQt6.QtCore import Qt
@@ -521,7 +552,7 @@ def test_save_results_writes_measurements(window, tmp_path, qapp, monkeypatch, n
         self.path.setText(str(out))
         return QDialog.DialogCode.Accepted
     monkeypatch.setattr(mw.SaveResultsDialog, "exec", accept)
-    for action in window.menuBar().actions()[0].menu().actions():
+    for action in window.menu_bar.menu("File").actions():
         if action.text() == "Export Morphometrics…":
             action.trigger()                                # as from the menu
     rows = list(csv.DictReader(open(out, newline="", encoding="utf-8")))
@@ -1052,5 +1083,89 @@ def test_import_images_skips_duplicate_names(window, tmp_path, monkeypatch, no_p
 
 
 def test_file_menu_has_no_import_image_folder(window):
-    texts = [a.text() for a in window.menuBar().actions()[0].menu().actions()]
-    assert "Import Image Folder…" not in texts and "Import Images" in texts
+    texts = [a.text() for a in window.menu_bar.menu("File").actions()]
+    assert "Import Image Folder…" not in texts and "Import Images…" in texts
+
+
+def test_table_refresh_after_the_database_closed_is_skipped(qapp, tmp_path, no_popups,
+                                                           monkeypatch):
+    """A refresh still pending when the window and its database close must
+    not reach Qt as an error: with Python's default hook PyQt aborts the
+    whole app for errors in timers (seen when a test closed a window right
+    after the Table tour); in the app the crash dialog would pop up."""
+    import sys
+    import time
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: errors.append(exc))
+    from ui.main_window import MainApp
+    from services.recent_projects import initialize_project
+    root = tmp_path / "proj"
+    (root / ".segmentme").mkdir(parents=True)
+    make_image(root / "images" / "first.png", (120, 80))
+    (root / "proj.SEproj").write_text(json.dumps({"name": "proj", "images": ["first.png"]}))
+    db = str(root / ".segmentme" / "masks.db")
+    win = MainApp(db_path=db)
+    initialize_project(win, db)
+    win.show_results()
+    qapp.processEvents()
+
+    win.annotations.refresh_table(delay_ms=1)
+    win.close()
+    win.state_manager.db.conn.close()
+    end = time.time() + 5
+    while time.time() < end and win.annotations._refresh_timer.isActive():
+        qapp.processEvents()
+    qapp.processEvents()
+    assert not win.annotations._refresh_timer.isActive()        # it did fire
+    # Only this window's closed-database error counts: a timer of an earlier
+    # test's window may report something unrelated through the same hook.
+    closed_db = [e for e in errors if "closed database" in str(e[1])]
+    import traceback
+    assert closed_db == [], "".join(traceback.format_exception(*closed_db[0]))
+    win.deleteLater()
+    qapp.processEvents()
+
+
+# ------------------------------------------------------------------ menu bar
+def test_menu_bar_is_grouped(window):
+    """File: in and out; Project: this project's table, scale and colours;
+    Model: run, train, test. Every entry is wired to something that exists."""
+    from ui.elements.menubar import MENUS
+    bar = window.menu_bar
+    assert [a.text() for a in window.menuBar().actions()] == list(MENUS)
+    names = {title: [a.text() for a in bar.menu(title).actions() if not a.isSeparator()]
+             for title in MENUS}
+    assert names["File"][:4] == ["Import Images…", "Import Annotations…",
+                                 "Export Annotations…", "Export Morphometrics…"]
+    assert names["File"][-1] == "Exit"
+    assert names["Project"] == ["Annotations Table", "Set Scale…", "Class Colours…"]
+    assert names["Model"] == ["Run Inference…", "Train Custom Model…", "Test Trained Model…"]
+    assert names["View"] == ["Show Masks", "Show Scale Bar", "Full Screen"]
+    assert names["Help"][0] == "Tours" and names["Help"][-1] == "About SegmentME"
+    for entries in MENUS.values():                   # every callback is found
+        for entry in entries:
+            if entry:
+                assert callable(bar._callback(entry[1])), entry
+
+
+def test_menu_shortcuts(window):
+    shortcuts = {text: action.shortcut().toString()
+                 for text, action in window.menu_bar.actions_by_text.items()
+                 if not action.shortcut().isEmpty()}
+    assert shortcuts == {"Import Images…": "Ctrl+I", "Export Annotations…": "Ctrl+E",
+                         "Exit": "Ctrl+Q", "Annotations Table": "Ctrl+T",
+                         "Run Inference…": "Ctrl+R", "Documentation": "F1",
+                         "Full Screen": "F11"}
+    # Single keys stay free for the image tools (S, E, F, H, V…).
+    assert all(len(s) > 1 for s in shortcuts.values())
+
+
+def test_full_screen_goes_and_comes_back(window, qapp):
+    action = window.menu_bar.fullscreen_action
+    window.show()
+    action.setChecked(True)
+    qapp.processEvents()
+    assert window.isFullScreen()
+    action.setChecked(False)
+    qapp.processEvents()
+    assert not window.isFullScreen()

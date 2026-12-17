@@ -72,6 +72,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
+[InstallDelete]
+; Remove the previous build before copying this one. Both flavours share this
+; folder, and [Files] only overwrites: installing the CPU build over the CUDA
+; one (or an update over an older version) left a mix -- CPU torch files next
+; to the old SegmentME-cuda.exe and its shortcut, so the "CUDA" app found no
+; graphics card although nvidia-smi saw it. models/ is kept (downloaded
+; checkpoints live there).
+Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{app}\SegmentME.exe"
+Type: files; Name: "{app}\SegmentME-cuda.exe"
+
 [Files]
 ; Everything PyInstaller collected -- the exe, _internal/, and models/
 ; (SAM2 Tiny, bundled by build.py after the PyInstaller step).

@@ -199,7 +199,7 @@ def test_brightness_also_applies_while_masks_are_hidden(window, qapp):
 
 
 def test_display_window_controls(window, qapp):
-    texts = [a.text() for a in window.menuBar().actions()[3].menu().actions()]
+    texts = [a.text() for a in window.menu_bar.menu("Settings").actions()]
     assert "Display…" in texts
     dialog = window.show_display_settings()
     assert window.show_display_settings() is dialog      # one window

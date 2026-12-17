@@ -192,7 +192,7 @@ class MaskContextMenu(QMenu):
         }}
         QMenu::item:selected {{
             background-color: palette(Highlight);
-            color: palette(HighlightedText);
+            color: palette(highlighted-text);
         }}
         QMenu::item:disabled {{
             color: {muted};

@@ -76,6 +76,8 @@ SAM2_ARCHIVE = "https://github.com/facebookresearch/sam2/archive/refs/heads/main
 SAM3_ARCHIVE = "https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip"
 DEXTR_ARCHIVE = "https://github.com/StevetheGreek97/DEXTR-SMe/archive/refs/heads/master.zip"
 HIRES_PACKAGE = "hireseg==1.2.0"
+# Extra augmented training images; --no-deps, see install_albumentations().
+ALBUMENTATIONS_PACKAGES = ["albumentations==2.0.8", "albucore==0.0.24"]
 
 
 def run(cmd, **kwargs):
@@ -112,7 +114,16 @@ def create_env(flavor, env_dir):
     # HiReS (tiled YOLO inference). --no-deps: it declares numpy>=2, but the
     # app is pinned to numpy<2 for SAM3; the parts it uses work with numpy 1.26.
     run(pip + ["--no-deps", HIRES_PACKAGE])
+    install_albumentations(pip)
     return python
+
+
+def install_albumentations(pip):
+    """Albumentations without its declared dependencies: they ask for
+    opencv-python-headless (a second cv2 next to opencv-python) and let pip
+    move numpy to 2.x, which SAM3 cannot use. What it really needs besides
+    numpy and cv2 is in requirements.txt (pydantic, scipy, stringzilla, simsimd)."""
+    run(pip + ["--no-deps", *ALBUMENTATIONS_PACKAGES])
 
 
 def install_dextr(pip):
@@ -193,7 +204,7 @@ def models_readme():
         lines.append(f"  {spec.checkpoint:<28} {spec.label} ({note})")
     lines += [
         "",
-        "YOLO weights for Actions -> Run Inference go in a 'yolo' subfolder.",
+        "YOLO weights for Model -> Run Inference go in a 'yolo' subfolder.",
         "Models trained inside a project are picked up automatically from",
         "<project>/trainings/.",
         "",

@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QPalette
 from services import recent_projects
 from services.recent_projects import load_recent_projects, remove_recent_project
 from ui.recent_item import RecentItemWidget
+from ui import theme
 from ui.dialogs.image_mode import ImageModeChoice
 from ui.dialogs.place_progress import enough_space, run_placement
 from services.logger import get_logger
@@ -35,13 +36,15 @@ def _build_stylesheet(widget) -> str:
     fg    = pal.color(QPalette.ColorRole.WindowText)
     base  = pal.color(QPalette.ColorRole.Base)
 
-    # Carefully chosen neutrals for both modes
-    card      = QColor(28, 28, 30) if dark else QColor(255, 255, 255)
-    border    = QColor(60, 60, 65) if dark else QColor(225, 225, 230)
-    hover     = QColor(40, 40, 44) if dark else QColor(246, 246, 248)
-    muted     = QColor(170, 170, 175) if dark else QColor(105, 105, 110)
-    accent    = QColor(99, 163, 255) if dark else QColor(33, 108, 214)
-    accent_fg = QColor(0, 0, 0) if dark else QColor(255, 255, 255)
+    # The app theme's colours for the mode in use (ui/theme.py)
+    mode = theme.DARK if dark else theme.LIGHT
+    c = theme.colours(mode)
+    card      = QColor(c["card"])
+    border    = QColor(c["line"])
+    hover     = QColor(c["hover"])
+    muted     = QColor(c["muted"])
+    accent    = QColor(c["accent"])
+    accent_fg = QColor(255, 255, 255)
 
     return f"""
     /* Container */
@@ -71,15 +74,16 @@ def _build_stylesheet(widget) -> str:
         color: {fg.name()};
     }}
     QPushButton:hover {{ border-color: {accent.name()}; background: {_rgba(hover, 255)}; }}
-    QPushButton:pressed {{ transform: translateY(1px); }}
+    QPushButton:pressed {{ background: {_rgba(border, 255)}; }}
 
     /* Primary (highlighted) buttons */
     QPushButton#primary {{
-        background: {accent.name()};
+        background: {theme.gradient(mode)};
         color: {accent_fg.name()};
-        border: 1px solid {accent.name()};
+        border: none;
+        font-weight: 600;
     }}
-    QPushButton#primary:hover {{ background: {_rgba(accent, 230)}; }}
+    QPushButton#primary:hover {{ background: {theme.gradient(mode, hover=True)}; }}
 
     /* Compact action buttons (Open/Delete in recents) */
     QPushButton#action {{

@@ -44,6 +44,10 @@ app = QApplication(sys.argv)
 app.setApplicationName("SegmentME")
 QApplication.setDesktopFileName("segmentme")
 
+# One dark look on every system (ui/theme.py), before any window is made.
+from ui import theme
+theme.apply(app)
+
 # An unexpected error in any button or menu shows a message and is logged,
 # instead of PyQt6 closing the whole app (ui/crash_handler.py).
 from ui.crash_handler import install as install_crash_handler

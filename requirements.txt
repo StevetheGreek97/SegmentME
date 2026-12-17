@@ -9,6 +9,14 @@ psutil==7.0.0
 PyYAML==6.0.2
 shapely==2.1.0
 ultralytics==8.4.202  # 8.4: cls_pw (class balance) in training
+# Albumentations (extra augmented training images) — albumentations==2.0.8 and
+#   albucore==0.0.24 are installed separately with --no-deps (they ask for
+#   opencv-python-headless, a second copy of cv2, and pull numpy 2); their other
+#   dependencies are these:
+pydantic>=2.9.2,<3
+scipy>=1.10
+stringzilla>=3.10.4
+simsimd>=5.9.2
 # SAM2 — installed separately in Dockerfile from GitHub
 # SAM3 — installed separately (git+https://github.com/facebookresearch/sam3.git + einops + pycocotools);
 #        checkpoint sam2_configs/sam3.pt is gated on https://huggingface.co/facebook/sam3

@@ -1,5 +1,6 @@
 import torch
 import platform
+import warnings
 from dataclasses import dataclass
 
 from PyQt6.QtWidgets import QMessageBox
@@ -26,6 +27,33 @@ def describe_device() -> TrainingDevice:
     if platform.system() == "Darwin" and torch.backends.mps.is_available():
         return TrainingDevice("mps", "Apple Silicon GPU", True)
     return TrainingDevice("cpu", "CPU (no graphics card found)", False)
+
+
+CPU_BUILD_REASON = ("This is the CPU version of SegmentME, which never uses a graphics "
+                    "card. For an NVIDIA card, install the CUDA version (its file name "
+                    "contains \"cuda\").")
+
+
+def why_no_gpu():
+    """Why no NVIDIA GPU is used, in one plain sentence; None when one is (or
+    on a Mac, where there is no CUDA at all). "nvidia-smi works but the app
+    doesn't see the card" is almost always the CPU build or an old driver:
+    torch only says so in a warning or in the error of torch.cuda.init()."""
+    if platform.system() == "Darwin":
+        return None
+    if torch.version.cuda is None:
+        return CPU_BUILD_REASON
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            if torch.cuda.is_available():
+                return None
+            torch.cuda.init()
+        except Exception as exc:          # e.g. "Found no NVIDIA driver on your system"
+            return f"The graphics card can't be used (CUDA {torch.version.cuda}): {exc}"
+    for w in caught:                      # e.g. "The NVIDIA driver on your system is too old"
+        return f"The graphics card can't be used (CUDA {torch.version.cuda}): {w.message}"
+    return f"No NVIDIA graphics card found (CUDA {torch.version.cuda})."
 
 
 def auto_detect_device(parent=None):

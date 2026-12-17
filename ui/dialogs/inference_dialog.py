@@ -60,7 +60,7 @@ class InferenceDialog(QDialog):
         self.populate_models()
 
         browse_hint = QLabel("Or choose a custom .pt file from disk.")
-        browse_hint.setStyleSheet("color: #666; font-size: 11px;")
+        browse_hint.setStyleSheet("color: gray; font-size: 11px;")
         self.yolo_row = QVBoxLayout()
         self.yolo_row.setSpacing(4)
         self.yolo_row.addWidget(self.model_selector)
@@ -228,7 +228,7 @@ class InferenceDialog(QDialog):
         hint = QLabel("Uses the YOLO model selected above. Masks are added to the "
                       "existing ones; nothing is deleted.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666; font-size: 11px;")
+        hint.setStyleSheet("color: gray; font-size: 11px;")
         form.addRow(hint)
 
         box.setLayout(form)
@@ -278,6 +278,15 @@ class InferenceDialog(QDialog):
                 continue
             self.sam_variant_selector.addItem(variant.label, variant.key)
             if variant.key == current_key:
+                default_index = self.sam_variant_selector.count() - 1
+
+        # The user's own SAM2 model from Settings -> Models (SAM3 has no
+        # automatic mode, see above).
+        custom = sam_registry.custom_variant()
+        if custom is not None and custom.family == "sam2" and sam_registry.is_available(custom):
+            self.custom_sam_path = custom.checkpoint
+            self.sam_variant_selector.addItem(custom.label, _SAM_CUSTOM_DATA)
+            if current_key == sam_registry.CUSTOM_KEY:
                 default_index = self.sam_variant_selector.count() - 1
 
         self.sam_variant_selector.addItem(_BROWSE_TEXT, _SAM_BROWSE_DATA)

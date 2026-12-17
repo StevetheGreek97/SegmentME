@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QPalette
+from PyQt6.QtCore import QPointF, Qt, QTimer, QUrl
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QFont, QLinearGradient, QPalette
 from PyQt6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton,
     QSplitter, QToolButton, QVBoxLayout, QWidget,
@@ -46,15 +46,32 @@ STATES = {   # status chip: text, colour
 }
 
 STYLE = """
-QLabel#title { font-size: 16px; font-weight: 600; }
-QLabel#chip { border-radius: 9px; padding: 2px 10px; color: white; font-weight: 600; }
-QProgressBar { border: 1px solid palette(mid); border-radius: 5px; text-align: center;
-               min-height: 18px; background: palette(base); }
-QProgressBar::chunk { border-radius: 4px; background: palette(highlight); }
-QFrame#stat { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); }
-QLabel[role="value"] { font-size: 17px; font-weight: 600; }
-QToolButton#logToggle { border: none; font-weight: 600; padding: 2px 0; }
+QFrame#hero, QFrame#stat, QFrame#chartCard, QFrame#logCard {
+    border: none; border-radius: 14px; background: palette(alternate-base); }
+QFrame#hero QLabel, QFrame#stat QLabel, QFrame#chartCard QLabel, QFrame#logCard QLabel {
+    background: transparent; }
+QLabel#title { font-size: 19px; font-weight: 700; }
+QLabel#epoch { font-size: 26px; font-weight: 700; }
+QLabel#percent { font-size: 15px; font-weight: 600; color: palette(placeholder-text); }
+QLabel#chip { border-radius: 11px; padding: 3px 12px 3px 10px; font-weight: 600; }
+QLabel#chartTitle { font-weight: 600; font-size: 13px; }
+QLabel#legend { color: palette(placeholder-text); font-size: 11px; }
+QProgressBar { border: none; border-radius: 4px; min-height: 8px; max-height: 8px;
+               background: palette(base); }
+QFrame#stat QLabel[role="value"] { font-size: 22px; font-weight: 700; }
+QFrame#stat QLabel#statIcon { border-radius: 10px; }
+QToolButton#logToggle { border: none; font-weight: 600; padding: 2px 0; background: transparent; }
+QPushButton#stopButton { background: rgba(229, 72, 77, 0.16); color: #e5484d; border: none;
+                         font-weight: 600; }
+QPushButton#stopButton:hover { background: #e5484d; color: white; }
+QPushButton#stopButton:disabled { background: palette(alternate-base); color: palette(placeholder-text); }
 """
+
+# Each tile: icon (qtawesome) and its colour.
+TILE_LOOK = {"Elapsed": ("mdi6.timer-outline", "#3d9df3"),
+             "Time left": ("mdi6.timer-sand", "#a07cff"),
+             "Best mask score (mAP50-95)": ("mdi6.trophy-outline", "#1baf7a"),
+             "Mask loss": ("mdi6.chart-bell-curve-cumulative", "#eb6834")}
 
 
 def _duration(seconds) -> str:
@@ -73,26 +90,89 @@ def score_column(df, name):
     return None
 
 
+def _tint(colour, alpha):
+    c = QColor(colour)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
 class _Stat(QFrame):
-    """A small tile: caption above a value."""
+    """A tile: a coloured icon, the caption, a big value and a detail line."""
 
     def __init__(self, caption):
         super().__init__(objectName="stat")
-        box = QVBoxLayout(self)
-        box.setContentsMargins(12, 8, 12, 8)
+        icon_name, colour = TILE_LOOK.get(caption, ("mdi6.information-outline", "#6c8cff"))
+        self.colour = colour
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 12, 14, 12)
+        row.setSpacing(12)
+        icon = QLabel(objectName="statIcon")
+        icon.setFixedSize(40, 40)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setStyleSheet(f"background: {_tint(colour, 0.16)};")
+        try:
+            import qtawesome as qta
+            icon.setPixmap(qta.icon(icon_name, color=colour).pixmap(22, 22))
+        except Exception:                 # an icon is a nicety, never a failure
+            pass
+        row.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        box = QVBoxLayout()
         box.setSpacing(0)
         cap = QLabel(caption)
         cap.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        cap.setWordWrap(True)
         self.value = QLabel("–")
         self.value.setProperty("role", "value")
         self.detail = QLabel("")
         self.detail.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         for w in (cap, self.value, self.detail):
             box.addWidget(w)
+        row.addLayout(box, 1)
 
     def set(self, value, detail=""):
         self.value.setText(value)
         self.detail.setText(detail)
+        good, bad = "#1baf7a", "#e5484d"
+        colour = good if detail.startswith("↓") else bad if detail.startswith("↑") else ""
+        self.detail.setStyleSheet(f"color: {colour}; font-weight: 600;" if colour else "")
+
+
+class _PulseDot(QWidget):
+    """The status chip's dot: glows in and out while training runs."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(14, 14)
+        self.colour = QColor("#888888")
+        self.phase = 0.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(60)
+        self.timer.timeout.connect(self._step)
+
+    def set(self, colour, pulsing):
+        self.colour = QColor(colour)
+        self.phase = 0.0
+        (self.timer.start if pulsing else self.timer.stop)()
+        self.update()
+
+    def _step(self):
+        self.phase = (self.phase + 0.05) % 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        from PyQt6.QtGui import QPainter
+        import math
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.timer.isActive():
+            halo = QColor(self.colour)
+            halo.setAlphaF(0.35 * (1 - self.phase))
+            painter.setBrush(halo)
+            r = 3 + 4 * self.phase
+            painter.drawEllipse(QPointF(7, 7), r, r)
+        painter.setBrush(self.colour)
+        painter.drawEllipse(QPointF(7, 7), 3.5, 3.5)
+        painter.end()
 
 
 class TrainingMonitor(QDialog):
@@ -114,25 +194,51 @@ class TrainingMonitor(QDialog):
         self._epochs_done = 0
         self._train_seconds = None
         self._curves = {}
+        self._fills = {}                  # id(curve) → colour of the glow under it
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
 
-        # --- header: name + status chip, progress
+        # --- hero card: name, what trains, status; the epoch and a slim bar
+        hero = QFrame(objectName="hero")
+        hero_box = QVBoxLayout(hero)
+        hero_box.setContentsMargins(18, 14, 18, 16)
+        hero_box.setSpacing(6)
         top = QHBoxLayout()
+        names = QVBoxLayout()
+        names.setSpacing(0)
         self.title = QLabel("Training", objectName="title")
-        top.addWidget(self.title)
-        top.addStretch(1)
+        self.subtitle = QLabel("")
+        self.subtitle.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        names.addWidget(self.title)
+        names.addWidget(self.subtitle)
+        top.addLayout(names, 1)
+        chip_box = QFrame(objectName="chipBox")
+        chip_row = QHBoxLayout(chip_box)
+        chip_row.setContentsMargins(0, 0, 0, 0)
+        chip_row.setSpacing(0)
         self.chip = QLabel(objectName="chip")
-        top.addWidget(self.chip)
-        layout.addLayout(top)
-
+        self.dot = _PulseDot()
+        chip_row.addWidget(self.dot)
+        chip_row.addWidget(self.chip)
+        top.addWidget(chip_box, 0, Qt.AlignmentFlag.AlignTop)
+        hero_box.addLayout(top)
+        hero_box.addSpacing(6)
+        epoch_row = QHBoxLayout()
+        self.epoch_label = QLabel("", objectName="epoch")
+        self.percent_label = QLabel("", objectName="percent")
+        epoch_row.addWidget(self.epoch_label, 1, Qt.AlignmentFlag.AlignBottom)
+        epoch_row.addWidget(self.percent_label, 0, Qt.AlignmentFlag.AlignBottom)
+        hero_box.addLayout(epoch_row)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress.setFormat("Waiting for the first epoch…")
-        layout.addWidget(self.progress)
+        self.progress.setTextVisible(False)       # the big label above says it
+        self.progress.valueChanged.connect(lambda _v: self._show_progress())
+        self._set_format("Waiting for the first epoch…")
+        hero_box.addWidget(self.progress)
+        layout.addWidget(hero)
 
         tiles = QHBoxLayout()
         tiles.setSpacing(10)
@@ -144,29 +250,35 @@ class TrainingMonitor(QDialog):
             tiles.addWidget(tile, 1)
         layout.addLayout(tiles)
 
-        # --- plots and log
-        # Legends where the curves are not: losses fall (top right is free), scores rise.
-        self.metrics_plot = self._plot("Loss (lower is better)", "loss", (-8, 8))
-        self.trainval_plot = self._plot("Scores on the validation images (higher is better)",
-                                        "score", (-8, -8))
+        # --- charts, each in a card with its legend as a row above it
+        self.metrics_plot = self._plot("loss")
+        self.trainval_plot = self._plot("score")
         self.trainval_plot.setYRange(0, 1)
-        for column, label, colour in LOSSES:
-            self._curves[column] = self.metrics_plot.plot([], [], name=label,
-                                                          pen=pg.mkPen(colour, width=2))
+        for n, (column, label, colour) in enumerate(LOSSES):
+            self._curves[column] = self.metrics_plot.plot(
+                [], [], name=label, pen=pg.mkPen(colour, width=2.5))
+            if n == 0:
+                self._fill(self._curves[column], colour)
         column, label, colour = VAL_LOSS
         self._curves[column] = self.metrics_plot.plot(
             [], [], name=label, pen=pg.mkPen(colour, width=2, style=Qt.PenStyle.DashLine))
-        for key, label, colour in SCORES:
+        for n, (key, label, colour) in enumerate(SCORES):
             self._curves["score:" + key] = self.trainval_plot.plot(
-                [], [], name=label, pen=pg.mkPen(colour, width=2),
-                symbol="o", symbolSize=5, symbolBrush=colour, symbolPen=None)
+                [], [], name=label, pen=pg.mkPen(colour, width=2.5),
+                symbol="o", symbolSize=6, symbolBrush=colour, symbolPen=None)
+            if n == 0:
+                self._fill(self._curves["score:" + key], colour)
 
         plots = QWidget()
         row = QHBoxLayout(plots)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        row.addWidget(self.metrics_plot, 1)
-        row.addWidget(self.trainval_plot, 1)
+        row.addWidget(self._chart_card("Loss", "lower is better", self.metrics_plot,
+                                       [(l, c, False) for _k, l, c in LOSSES]
+                                       + [(VAL_LOSS[1], VAL_LOSS[2], True)]), 1)
+        row.addWidget(self._chart_card("Scores on the validation images", "higher is better",
+                                       self.trainval_plot,
+                                       [(l, c, False) for _k, l, c in SCORES]), 1)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -178,15 +290,13 @@ class TrainingMonitor(QDialog):
         self.log_view.setFont(mono)
         self.log_view.setVisible(False)
 
-        log_box = QWidget()
+        log_box = QFrame(objectName="logCard")
         log_layout = QVBoxLayout(log_box)
-        log_layout.setContentsMargins(0, 0, 0, 0)
-        log_layout.setSpacing(4)
+        log_layout.setContentsMargins(14, 8, 14, 10)
+        log_layout.setSpacing(6)
         self.log_toggle = QToolButton(objectName="logToggle")
-        self.log_toggle.setText("Training log")
+        self.log_toggle.setText("▸  Training log")
         self.log_toggle.setCheckable(True)
-        self.log_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.log_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.log_toggle.toggled.connect(self.show_log)
         self.last_line = QLabel("")
         self.last_line.setForegroundRole(QPalette.ColorRole.PlaceholderText)
@@ -198,6 +308,8 @@ class TrainingMonitor(QDialog):
         log_layout.addWidget(self.log_view, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setHandleWidth(10)
+        self.splitter.setStyleSheet("QSplitter::handle { background: transparent; }")
         self.splitter.addWidget(plots)
         self.splitter.addWidget(log_box)
         self.splitter.setStretchFactor(0, 3)
@@ -212,8 +324,18 @@ class TrainingMonitor(QDialog):
         self.open_btn.clicked.connect(self.open_results_folder)
         self.open_btn.setVisible(False)
         buttons.addWidget(self.open_btn)
+        # After a finished training: close and score the new model on the test
+        # images (Model → Test Trained Model…); see TrainingRun.
+        self.test_btn = QPushButton("Test this model")
+        self.test_btn.setAutoDefault(False)
+        self.test_btn.setToolTip("See how well the new model does on test images it never "
+                                 "learned from, and what it gets right and wrong.")
+        self.test_btn.clicked.connect(self._test_model)
+        self.test_btn.setVisible(False)
+        self.test_callback = None
+        buttons.addWidget(self.test_btn)
         buttons.addStretch(1)
-        self.stop_btn = QPushButton("Stop Training")
+        self.stop_btn = QPushButton("Stop Training", objectName="stopButton")
         self.stop_btn.setAutoDefault(False)   # Enter must not stop hours of training
         self.stop_btn.clicked.connect(self._ask_stop)
         buttons.addWidget(self.stop_btn)
@@ -227,25 +349,80 @@ class TrainingMonitor(QDialog):
         self.timer.start()
 
     # ------------------------------------------------------------- setup
-    def _plot(self, title, left, legend_offset):
+    def _plot(self, left):
+        """A chart without frame: the card is its background, soft grid, muted ticks."""
         pal = self.palette()
-        base = pal.color(QPalette.ColorRole.Base)
-        text = pal.color(QPalette.ColorRole.Text)
+        card = pal.color(QPalette.ColorRole.AlternateBase)
         muted = pal.color(QPalette.ColorRole.PlaceholderText)
-        plot = pg.PlotWidget(background=base)
-        plot.setTitle(title, color=text.name(), size="10pt")
+        plot = pg.PlotWidget(background=card)
+        plot.setAntialiasing(True)
         plot.setLabel("left", left, color=muted.name())
         plot.setLabel("bottom", "epoch", color=muted.name())
-        plot.showGrid(x=True, y=True, alpha=0.15)
+        plot.showGrid(x=True, y=True, alpha=0.08)
         for axis in ("left", "bottom"):
             ax = plot.getAxis(axis)
-            ax.setPen(pg.mkPen(muted))
+            ax.setPen(pg.mkPen(QColor(0, 0, 0, 0)))          # no axis line, just ticks
             ax.setTextPen(pg.mkPen(muted))
-        legend = plot.addLegend(offset=legend_offset, labelTextColor=text,
-                                brush=pg.mkBrush(QColor(base.red(), base.green(), base.blue(), 210)))
-        legend.setLabelTextSize("9pt")
+            ax.setStyle(tickLength=0)
         plot.setMenuEnabled(False)
+        plot.setStyleSheet("border: none;")
         return plot
+
+    def _fill(self, curve, colour):
+        """A soft glow under the main curve (shaped in _shade once data is in)."""
+        self._fills[id(curve)] = colour
+        curve.setFillLevel(0)
+        self._shade(curve, 1.0)
+
+    def _shade(self, curve, top_value):
+        """Fade from the curve's highest value (strong) down to 0 (nothing);
+        the gradient is in data units, so it follows the curve."""
+        colour = self._fills.get(id(curve))
+        if colour is None:
+            return
+        gradient = QLinearGradient(0, float(top_value), 0, 0)
+        strong, clear = QColor(colour), QColor(colour)
+        strong.setAlpha(95)
+        clear.setAlpha(0)
+        gradient.setColorAt(0, strong)
+        gradient.setColorAt(1, clear)
+        curve.setBrush(QBrush(gradient))
+
+    def _chart_card(self, title, note, plot, legend):
+        card = QFrame(objectName="chartCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(14, 12, 10, 8)
+        box.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(QLabel(title, objectName="chartTitle"))
+        hint = QLabel(note)
+        hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        head.addWidget(hint)
+        head.addStretch(1)
+        box.addLayout(head)
+        keys = QHBoxLayout()
+        keys.setSpacing(12)
+        for label, colour, dashed in legend:
+            mark = "╌" if dashed else "●"
+            keys.addWidget(QLabel(f"<span style='color:{colour}'>{mark}</span> {label}",
+                                  objectName="legend"))
+        keys.addStretch(1)
+        box.addLayout(keys)
+        box.addWidget(plot, 1)
+        return card
+
+    def _set_format(self, text):
+        """The progress text: kept on the bar (format()) and shown big above it."""
+        self.progress.setFormat(text)
+        self._show_progress()
+
+    def _show_progress(self):
+        text = self.progress.format()
+        epoch, _sep, rest = text.partition("  ·  ")
+        self.epoch_label.setText(epoch)
+        value = self.progress.value()
+        finished = rest or ""
+        self.percent_label.setText(finished if finished else (f"{value}%" if value else ""))
 
     def set_run(self, settings):
         """What is being trained: name, number of epochs, output folder."""
@@ -254,6 +431,17 @@ class TrainingMonitor(QDialog):
             self.results_csv = str(Path(self.output_dir) / "results.csv")
             out = Path(self.output_dir)
             self.title.setText(f"Training {out.parent.name}/{out.name}")
+        facts = []
+        model = getattr(settings, "model", None)
+        if model:
+            facts.append(Path(str(model)).stem)
+        device = str(getattr(settings, "device", "") or "")
+        if device:
+            facts.append("CPU" if device.lower() == "cpu" else f"GPU {device}")
+        imgsz = getattr(settings, "imgsz", None)
+        if imgsz:
+            facts.append(f"{imgsz} px images")
+        self.subtitle.setText("  ·  ".join(facts))
         epochs = getattr(settings, "epochs", None)
         self.total_epochs = int(epochs) if isinstance(epochs, (int, float)) and epochs > 0 else None
         self._update_progress()
@@ -264,12 +452,34 @@ class TrainingMonitor(QDialog):
     def set_stop_callback(self, callback):
         self.stop_callback = callback
 
+    def set_test_callback(self, callback):
+        """`callback(best.pt path)`: "Test this model" closes the monitor and calls it."""
+        self.test_callback = callback
+
+    def best_weights(self):
+        """The run's best.pt, or None (no run folder, or nothing saved yet)."""
+        if not self.output_dir:
+            return None
+        best = Path(self.output_dir) / "weights" / "best.pt"
+        return best if best.is_file() else None
+
+    def _test_model(self):
+        best = self.best_weights()
+        logger.info("Training monitor: test the new model %s", best)
+        if best is not None and self.test_callback is not None:
+            self.test_callback(str(best))
+        self.accept()
+
     # ------------------------------------------------------------- state
     def _set_state(self, state):
         self._state = state
         text, colour = STATES[state]
         self.chip.setText(text)
-        self.chip.setStyleSheet(f"background: {colour};")
+        self.chip.setStyleSheet(f"color: {colour};")
+        self.chip.parentWidget().setStyleSheet(
+            f"QFrame#chipBox {{ background: {_tint(colour, 0.16)}; border-radius: 10px;"
+            " padding-left: 8px; }")
+        self.dot.set(colour, pulsing=state == "training")
 
     def set_finished(self, outcome="finished"):
         """Training ended: finished, stopped or failed. Stop becomes Close."""
@@ -292,16 +502,20 @@ class TrainingMonitor(QDialog):
         elif outcome == "failed":
             self.append_log("❌ Training failed: see the messages above.")
             self.log_toggle.setChecked(True)
-        self.progress.setFormat(self.progress.format() + f"  ·  {ending}")
+        self._set_format(self.progress.format() + f"  ·  {ending}")
         try:
             self.stop_btn.clicked.disconnect()
         except TypeError:
             pass
         self.stop_btn.setText("Close")
+        self.stop_btn.setObjectName("closeButton")      # no longer the red Stop look
+        self.stop_btn.style().unpolish(self.stop_btn)
+        self.stop_btn.style().polish(self.stop_btn)
         self.stop_btn.setEnabled(True)
         self.stop_btn.clicked.connect(self.accept)
         self.stop_btn.setDefault(True)
         self.open_btn.setVisible(bool(self.output_dir) and Path(self.output_dir).is_dir())
+        self.test_btn.setVisible(self.test_callback is not None and self.best_weights() is not None)
         logger.info("Training monitor: %s after %d epoch(s)", outcome, self._epochs_done)
 
     def training(self) -> bool:
@@ -379,16 +593,18 @@ class TrainingMonitor(QDialog):
         y = pd.to_numeric(y, errors="coerce")
         ok = x.notna() & y.notna()
         curve.setData(x[ok].to_numpy(), y[ok].to_numpy())
+        if ok.any():
+            self._shade(curve, float(y[ok].max()) or 1.0)
 
     def _update_progress(self):
         done, total = self._epochs_done, self.total_epochs
         if not total:                          # number of epochs unknown
             if done:
-                self.progress.setFormat(f"Epoch {done}")
+                self._set_format(f"Epoch {done}")
             return
         self.progress.setRange(0, 100)
         self.progress.setValue(int(100 * min(done, total) / total))
-        self.progress.setFormat(f"Epoch {done} of {total}" if done else "Waiting for the first epoch…")
+        self._set_format(f"Epoch {done} of {total}" if done else "Waiting for the first epoch…")
         if done and self._state in ("starting", "training"):
             seconds = self._train_seconds or (time.monotonic() - self._started)
             per_epoch = seconds / done
@@ -403,7 +619,7 @@ class TrainingMonitor(QDialog):
 
     def show_log(self, on=True):
         self.log_view.setVisible(on)
-        self.log_toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.log_toggle.setText(("▾" if on else "▸") + "  Training log")
         if on:
             bar = self.log_view.verticalScrollBar()
             bar.setValue(bar.maximum())

@@ -36,15 +36,23 @@ class TrainingWorker(QObject):
         self._stopping = False
         self.outcome = None      # "finished", "stopped" or "failed" once run() is done
 
+    WHAT = "Training"
+
+    def _request(self) -> dict:
+        """The JSON request for the helper process."""
+        return self.settings.to_train_overrides()
+
+    def _announce(self, overrides):
+        self.log_signal.emit("🔧 Equivalent command: " + self._describe(overrides))
+        logger.info("Launching training: model=%s, data=%s, epochs=%s, device=%s",
+                    overrides.get("model"), overrides.get("data"),
+                    overrides.get("epochs"), overrides.get("device"))
+
     def run(self):
         try:
-            overrides = self.settings.to_train_overrides()
+            overrides = self._request()
             program, arguments = self_command("--training-worker")
-
-            self.log_signal.emit("🔧 Equivalent command: " + self._describe(overrides))
-            logger.info("Launching training: model=%s, data=%s, epochs=%s, device=%s",
-                        overrides.get("model"), overrides.get("data"),
-                        overrides.get("epochs"), overrides.get("device"))
+            self._announce(overrides)
 
             self.process = subprocess.Popen(
                 [program, *arguments],
@@ -58,17 +66,18 @@ class TrainingWorker(QObject):
 
             self._pump_output()
             code = self.process.wait()
-            logger.info("Training subprocess exited with code %s", code)
+            logger.info("%s subprocess exited with code %s", self.WHAT, code)
             if self._stopping:
                 self.outcome = "stopped"
             elif code != 0:
                 self.outcome = "failed"
-                self.log_signal.emit(f"❌ Training process exited with code {code}; see the log above.")
+                self.log_signal.emit(f"❌ {self.WHAT} process exited with code {code}; "
+                                     "see the log above.")
             else:
                 self.outcome = "finished"
 
         except Exception as e:
-            logger.exception("Training subprocess failed")
+            logger.exception("%s subprocess failed", self.WHAT)
             self.outcome = "stopped" if self._stopping else "failed"
             self.log_signal.emit(f"❌ Error: {e}")
 
@@ -77,7 +86,14 @@ class TrainingWorker(QObject):
 
     @staticmethod
     def _describe(overrides):
-        return "yolo segment train " + " ".join(f"{k}={v}" for k, v in overrides.items())
+        text = "yolo segment train " + " ".join(f"{k}={v}" for k, v in overrides.items()
+                                                 if k != "offline_augment")
+        offline = overrides.get("offline_augment")
+        if offline and offline.get("copies"):
+            from core.trainer.augment import describe
+            text += (f"\n🧪 Plus {offline['copies']} augmented copies of each training image: "
+                     f"{describe(offline.get('steps') or [])}")
+        return text
 
     def _pump_output(self):
         """Forward the worker's output to the log as it arrives.
@@ -123,7 +139,7 @@ class TrainingWorker(QObject):
         if not (self.process and self.process.poll() is None):
             return
         self._stopping = True
-        self.log_signal.emit("🛑 Terminating training process...")
+        self.log_signal.emit(f"🛑 Terminating the {self.WHAT.lower()} process...")
 
         # Remember the DataLoader workers etc. so none survive as orphans.
         try:
@@ -134,9 +150,9 @@ class TrainingWorker(QObject):
         self.process.terminate()
         try:
             self.process.wait(timeout=10)
-            self.log_signal.emit("✅ Training terminated.")
+            self.log_signal.emit(f"✅ {self.WHAT} terminated.")
         except subprocess.TimeoutExpired:
-            self.log_signal.emit("⛔ Force killing training process...")
+            self.log_signal.emit(f"⛔ Force killing the {self.WHAT.lower()} process...")
             self.process.kill()
 
         for child in children:
@@ -145,3 +161,22 @@ class TrainingWorker(QObject):
             except psutil.Error:
                 pass
         # run() notices the closed pipe and emits finished_signal itself.
+
+
+class EvaluationWorker(TrainingWorker):
+    """Scores a trained model on the test images in the same helper process
+    (core.trainer.evaluate); `request` holds model, data, split, output_dir."""
+
+    WHAT = "Evaluation"
+
+    def __init__(self, request: dict):
+        super().__init__(settings=None)
+        self.request = dict(request)
+
+    def _request(self) -> dict:
+        return {"evaluate": True, **self.request}
+
+    def _announce(self, request):
+        logger.info("Launching evaluation: model=%s, data=%s, split=%s -> %s",
+                    request.get("model"), request.get("data"), request.get("split"),
+                    request.get("output_dir"))

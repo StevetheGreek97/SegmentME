@@ -68,7 +68,7 @@ class InferenceRun:
             if not model_path:
                 QMessageBox.warning(
                     window, "Run Inference",
-                    "No YOLO model selected. Train one (Actions -> Train Custom Model), "
+                    "No YOLO model selected. Train one (Model -> Train Custom Model), "
                     "put .pt files in the models/yolo folder (Settings -> Models -> Open folder), "
                     "or browse for a .pt file."
                 )
@@ -116,6 +116,8 @@ class TrainingRun:
         self.monitor = TrainingMonitor()
         self.monitor.set_run(settings)
         self.monitor.set_stop_callback(self.worker.stop)
+        test = []                          # "Test this model": run after the monitor closes
+        self.monitor.set_test_callback(test.append)
         self.monitor.set_thread(self.thread)
 
         self.worker.log_signal.connect(self.monitor.append_log)
@@ -131,6 +133,8 @@ class TrainingRun:
 
         self.thread.start()
         self.monitor.exec()
+        if test:
+            self.window.test_trained_model(test[-1], start=True)
 
     @property
     def running(self) -> bool:

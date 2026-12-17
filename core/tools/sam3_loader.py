@@ -13,6 +13,7 @@ memory is returned; the next toggle rebuilds the model.
 import hashlib
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -186,28 +187,39 @@ class Sam3InteractivePredictor:
         )
 
 
-def load_sam3_predictor(device):
+def load_sam3_predictor(device, checkpoint=None):
     """Return the SAM3 interactive image predictor on `device`.
 
     The predictor has the same API as SAM2ImagePredictor (set_image /
     predict with point_coords, point_labels, box). Built once per process;
     subsequent calls return the cached instance.
 
+    `checkpoint` is the user's own SAM3 file (Settings -> Models -> Custom);
+    omitted, the official sam3.pt from the models folder.
+
     Raises FileNotFoundError if the checkpoint is missing.
     """
     global _cached_predictor, _cached_device
 
-    if _cached_predictor is not None and _cached_device == str(device):
-        return _cached_predictor
+    if checkpoint is None:
+        variant = sam_registry.SAM_VARIANTS["sam3"]
+        checkpoint = sam_registry.checkpoint_path(variant)
+        if not checkpoint.is_file():
+            raise FileNotFoundError(
+                f"SAM3 checkpoint not found at {checkpoint}. Download sam3.pt from "
+                f"{variant.download_url} (gated: request access first) and import "
+                "it in Settings -> Models."
+            )
+    else:
+        checkpoint = Path(checkpoint)
+        if not checkpoint.is_file():
+            raise FileNotFoundError(
+                f"Your custom SAM3 model is no longer at {checkpoint}. Choose it "
+                "again in Settings -> Models.")
 
-    variant = sam_registry.SAM_VARIANTS["sam3"]
-    checkpoint = sam_registry.checkpoint_path(variant)
-    if not checkpoint.is_file():
-        raise FileNotFoundError(
-            f"SAM3 checkpoint not found at {checkpoint}. Download sam3.pt from "
-            f"{variant.download_url} (gated: request access first) and import "
-            "it in Settings -> Models."
-        )
+    cache_key = f"{device}|{checkpoint.resolve()}"
+    if _cached_predictor is not None and _cached_device == cache_key:
+        return _cached_predictor
 
     _ensure_sam3_importable()
     from sam3.model_builder import build_sam3_image_model
@@ -227,7 +239,7 @@ def load_sam3_predictor(device):
     )
 
     _cached_predictor = Sam3InteractivePredictor(model, device)
-    _cached_device = str(device)
+    _cached_device = cache_key
     logger.info("Loaded SAM3 model (checkpoint=%s, device=%s)", checkpoint, device)
     return _cached_predictor
 

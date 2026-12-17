@@ -1,7 +1,7 @@
 import os
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QHBoxLayout, QApplication, QVBoxLayout, QMessageBox, QDialog,
+    QMainWindow, QWidget, QFrame, QHBoxLayout, QApplication, QVBoxLayout, QMessageBox, QDialog,
     QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QComboBox, QDockWidget,
 )
 from PyQt6.QtCore import Qt, QCoreApplication, QEvent, pyqtSignal, QTimer
@@ -68,10 +68,29 @@ class MainApp(QMainWindow):
         self.setCentralWidget(central_widget)
         main_layout = QHBoxLayout(central_widget)
 
+        # Right: the image picker and slider in a top bar, the image in a
+        # canvas card; both soft raised cards like the sidebar (ui/theme.py).
         image_layout = QVBoxLayout()
-        image_layout.addWidget(self.slider)
-        image_layout.addWidget(self.image_display)
+        image_layout.setSpacing(8)
+        top_bar = QFrame(objectName="topBar")
+        bar = QVBoxLayout(top_bar)
+        bar.setContentsMargins(12, 6, 12, 4)
+        bar.addWidget(self.slider)
+        self.canvas_card = QFrame(objectName="canvasCard")
+        canvas = QVBoxLayout(self.canvas_card)
+        canvas.setContentsMargins(6, 6, 6, 6)
+        canvas.addWidget(self.image_display)
+        image_layout.addWidget(top_bar)
+        image_layout.addWidget(self.canvas_card, 1)
+        central_widget.setStyleSheet(
+            "QFrame#topBar, QFrame#canvasCard { background: palette(alternate-base);"
+            " border: none; border-radius: 14px; }"
+            " QFrame#topBar QLabel { background: transparent; }"
+            " QFrame#canvasCard QGraphicsView { border: none; border-radius: 10px;"
+            " background: palette(base); }")
 
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
         main_layout.addWidget(self.sidebar, stretch=1)
         main_layout.addLayout(image_layout, stretch=4)
 
@@ -273,7 +292,7 @@ class MainApp(QMainWindow):
 
     # ---------- Classes ----------
     def edit_class_colors(self):
-        """Actions > Class Colours…"""
+        """Project > Class Colours…"""
         ClassColorsDialog(self).exec()
 
     def change_class_color(self, class_name, color):
@@ -288,6 +307,26 @@ class MainApp(QMainWindow):
 
     def popup_training_dialog(self):
         self.training.start()
+
+    def test_trained_model(self, model_path=None, start=False):
+        """Model → Test Trained Model…: score a model on the test images
+        (ui/dialogs/evaluation_dialog.py). One window, kept open beside the
+        main window; `start` runs the test right away (from the Training
+        Monitor's "Test this model")."""
+        from ui.dialogs.evaluation_dialog import EvaluationDialog
+        dialog = getattr(self, "_evaluation_dialog", None)
+        if dialog is not None and dialog.running():
+            dialog.raise_()
+            dialog.activateWindow()
+            return dialog
+        if dialog is not None:
+            dialog.deleteLater()
+        logger.info("Opening Test Trained Model (model %s, start %s)", model_path, start)
+        dialog = self._evaluation_dialog = EvaluationDialog(self, model_path)
+        dialog.show()
+        if start:
+            dialog.start()
+        return dialog
 
     # ---------- Docks / Results ----------
     def show_results(self):
@@ -442,6 +481,9 @@ class MainApp(QMainWindow):
                         "masks found so far are kept).")
         if self.training.running:
             busy.append("A model is training (the best model so far is kept).")
+        evaluation = getattr(self, "_evaluation_dialog", None)
+        if evaluation is not None and evaluation.running():
+            busy.append("A model is being tested.")
         if busy:
             from ui.dialogs.confirm import ask_to_stop
             if not ask_to_stop(self, "Close SegmentME?",
@@ -452,6 +494,8 @@ class MainApp(QMainWindow):
         self.remember_place()
         self.inference.stop()
         self.training.stop()
+        if getattr(self, "_evaluation_dialog", None) is not None:
+            self._evaluation_dialog.stop()
         self.updater.stop()
         # Stop watching the whole app's keys: a closed window must not get
         # events of other objects (or of its own children while Qt deletes them)
@@ -468,7 +512,7 @@ class MainApp(QMainWindow):
         return self._project_scale
 
     def set_scale(self):
-        """Actions > Set Scale…
+        """Project > Set Scale…
 
         The window is opened without exec(): "Draw on the image…" hides it
         while the user drags the ruler, and hiding a dialog inside exec() ends
