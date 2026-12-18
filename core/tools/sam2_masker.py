@@ -12,6 +12,7 @@ import cv2
 from core.tools import sam_everything
 from core.tools.base import MaskTool
 from core.tools.sam2_loader import load_sam2_model
+from core.device import usable
 from services.logger import get_logger
 
 logger = get_logger(__name__)
@@ -20,7 +21,7 @@ logger = get_logger(__name__)
 def load_predictor(device, variant):
     """The SAM2-family model for `variant`, ready to use (seconds; touches
     no Qt objects, so it can run on a worker thread)."""
-    device = torch.device(device if torch.cuda.is_available() else "cpu")
+    device = torch.device(usable(device))
     return SAM2ImagePredictor(load_sam2_model(device, variant))
 
 
@@ -67,7 +68,7 @@ class SamMasker2(MaskTool):
                 worker thread, see load_predictor); None loads it here.
         """
         super().__init__(host)
-        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(usable(device))
         self.variant = variant
 
         # The segmentation model (subclasses override _load_model)

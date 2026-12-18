@@ -1,21 +1,15 @@
-"""Pieces of the Test Trained Model window (ui/dialogs/evaluation_dialog.py):
+"""The confusion matrix of the evaluation window (ui/dialogs/evaluation_dialog.py):
 
 * MixupChart: the "Mix-ups" grid, painted: what each object was annotated as
   (rows) against what the model said (columns), with the share of the row in
   each cell, colour for right / mixed up / missed / extra, and a tooltip in
   plain words.
-* save_report: the results as one PNG page (scores, classes,
-  mix-ups and the worst images) to share or put in a report.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPixmap
-from PyQt6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
-)
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette
+from PyQt6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from services.logger import get_logger
 
@@ -68,7 +62,7 @@ def describe(true, said, n, row_total):
 class MixupChart(QWidget):
     """The mix-up grid, painted. Hover a cell for what it means."""
 
-    CELL_MIN, CELL_MAX = QSize(70, 42), QSize(150, 64)
+    CELL_MIN, CELL_MAX = QSize(70, 42), QSize(230, 150)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -76,6 +70,9 @@ class MixupChart(QWidget):
         self.setMouseTracking(True)
         self._hover = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        from ui.dialogs import plot_export
+        plot_export.attach(self, "confusion_matrix", lambda: plot_export.mixup_frame(self),
+                           lambda: plot_export.mixup_figure(self))
 
     def set_result(self, result):
         self.rows, self.cols, self.counts = mixup_data(result)
@@ -87,7 +84,7 @@ class MixupChart(QWidget):
         return [MISSED if c == MISSED else f"“{c}”" for c in self.cols] + ["Total"]
 
     def row_label(self, row):
-        return "nothing (extra)" if row == NOTHING else row
+        return "background" if row == NOTHING else row
 
     def row_total(self, row):
         return sum(self.counts.get((row, c), 0) for c in self.cols)
@@ -152,6 +149,10 @@ class MixupChart(QWidget):
         small = QFont(self.font())
         small.setPointSizeF(max(7.0, self.font().pointSizeF() * 0.85))
         bold = self._bold()
+        # The numbers in the cells grow with the cells.
+        number = QFont(bold)
+        base = bold.pointSizeF() if bold.pointSizeF() > 0 else 9.0
+        number.setPointSizeF(max(base, min(17.0, h * 0.16)))
 
         # titles
         painter.setFont(small)
@@ -185,7 +186,7 @@ class MixupChart(QWidget):
                     painter.setPen(outline)
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
-                    self._two_lines(painter, rect, "0", "0%", bold, small, text, muted)
+                    self._two_lines(painter, rect, "0", "0%", number, small, text, muted)
                     continue
                 if not n:
                     painter.setPen(Qt.PenStyle.NoPen)
@@ -203,7 +204,7 @@ class MixupChart(QWidget):
                 painter.drawRoundedRect(rect, 7, 7)
                 self._two_lines(painter, rect, str(n),
                                 f"{share:.0%}" if true != NOTHING else "",
-                                bold, small, text, muted)
+                                number, small, text, muted)
             painter.setFont(bold)
             painter.setPen(muted)
             painter.drawText(QRectF(left + len(self.cols) * w, y, w, h),
@@ -245,174 +246,3 @@ class MixupChart(QWidget):
         self._hover = None
         self.update()
         super().leaveEvent(event)
-
-
-# ------------------------------------------------------------------ the PNG
-def _label(text, name=None, muted=False, wrap=True):
-    label = QLabel(text)
-    if name:
-        label.setObjectName(name)
-    label.setWordWrap(wrap)
-    if muted:
-        label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-    return label
-
-
-def _card(name="card"):
-    frame = QFrame(objectName=name)
-    box = QVBoxLayout(frame)
-    box.setContentsMargins(18, 14, 18, 14)
-    box.setSpacing(8)
-    return frame, box
-
-
-def build_page(dialog, width=1400) -> QWidget:
-    """A widget laid out as the one-page report of `dialog`'s result."""
-    from ui.dialogs.evaluation_dialog import (
-        STYLE, TILE_LOOK, _level_colour, _percent, _score, _tint,
-    )
-    from ui.dialogs.training_monitor import _Stat
-
-    result, out = dialog.result, Path(dialog.result_dir)
-    page = QWidget()
-    page.setObjectName("reportPage")
-    page.setStyleSheet(STYLE + "QWidget#reportPage { background: palette(window); }")
-    page.setFixedWidth(width)
-    lay = QVBoxLayout(page)
-    lay.setContentsMargins(28, 24, 28, 24)
-    lay.setSpacing(14)
-
-    split = "test" if result["split"] == "test" else "validation"
-    lay.addWidget(_label("Model evaluation report", "title"))
-    lay.addWidget(_label(
-        f"{Path(result['model']).name}  ·  {result['when']}  ·  {result['images']} annotated "
-        f"{split} images  ·  confidence {result['conf']:g}, found when overlapping "
-        f"{result['iou_match']:.0%}, image size {result.get('imgsz', '?')}", muted=True))
-
-    tiles = QHBoxLayout()
-    tiles.setSpacing(10)
-    overall, counts = result["overall"], result["counts"]
-    objects = sum(r["objects"] for r in result["per_image"])
-    said = counts["correct"] + counts["wrong_class"] + counts["extra"]
-    values = {"Objects found": (_percent(overall["recall"]), f"{counts['correct']} of {objects}"),
-              "Masks that were right": (_percent(overall["precision"]),
-                                        f"{counts['correct']} of {said}"),
-              "Mask score (mAP50-95)": (_score(overall["map"]), "0 to 1, higher is better"),
-              "mAP50": (_score(overall["map50"]), "outlines roughly right")}
-    for caption in TILE_LOOK:
-        tile = _Stat(caption)
-        icon_name, colour = TILE_LOOK[caption]
-        try:
-            import qtawesome as qta
-            icon = tile.findChild(QLabel, "statIcon")
-            icon.setPixmap(qta.icon(icon_name, color=colour).pixmap(22, 22))
-            icon.setStyleSheet(f"background: {_tint(colour, 0.16)};")
-        except Exception:
-            pass
-        tile.set(*values[caption])
-        tiles.addWidget(tile, 1)
-    lay.addLayout(tiles)
-
-
-    middle = QHBoxLayout()
-    middle.setSpacing(14)
-    classes, cbox = _card()
-    cbox.addWidget(_label("Per class", "chartTitle"))
-    grid = QGridLayout()
-    grid.setHorizontalSpacing(18)
-    grid.setVerticalSpacing(6)
-    for c, head in enumerate(("Class", "Objects", "Found", "Masks right", "mAP50", "mAP50-95")):
-        grid.addWidget(_label(head, muted=True, wrap=False), 0, c)
-    r = 1
-    for row in result["classes"]:
-        if not row["objects"]:
-            continue
-        cells = (row["name"], str(row["objects"]), _percent(row["recall"]),
-                 _percent(row["precision"]), _score(row["map50"]), _score(row["map"]))
-        tint = {2: _level_colour(row["recall"]), 3: _level_colour(row["precision"]),
-                4: _level_colour(row["map50"])}
-        for c, value in enumerate(cells):
-            label = _label(value, wrap=False)
-            if tint.get(c):
-                label.setStyleSheet(f"color: {tint[c]}; font-weight: 700;")
-            grid.addWidget(label, r, c)
-        r += 1
-    if result.get("not_scored"):
-        grid.addWidget(_label("Not scored (unknown to the model): "
-                              + ", ".join(result["not_scored"]), muted=True), r, 0, 1, 6)
-    cbox.addLayout(grid)
-    cbox.addStretch(1)
-    middle.addWidget(classes, 1)
-    mix, mbox = _card()
-    mbox.addWidget(_label("Mix-ups", "chartTitle"))
-    chart = MixupChart()
-    chart.set_result(result)
-    chart.setMinimumSize(chart.sizeHint())
-    mbox.addWidget(chart, 1)
-    middle.addWidget(mix, 1)
-    lay.addLayout(middle)
-
-    worst = [row for row in result["per_image"]
-             if row.get("picture") and (out / row["picture"]).is_file()][:3]
-    if worst:
-        pics, pbox = _card()
-        pbox.addWidget(_label("Images with the most mistakes", "chartTitle"))
-        row_box = QHBoxLayout()
-        row_box.setSpacing(12)
-        side = (width - 56 - 36 - 24) // 3
-        for row in worst:
-            col = QVBoxLayout()
-            picture = QLabel()
-            pixmap = QPixmap(str(out / row["picture"]))
-            picture.setPixmap(pixmap.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
-                                            Qt.TransformationMode.SmoothTransformation))
-            picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            col.addWidget(picture)
-            col.addWidget(_label(
-                f"<b>{Path(row['image']).name}</b><br>{row['correct']} found · "
-                f"{row['missed']} missed · {row['extra']} extra · "
-                f"{row['wrong_class']} wrong class", muted=False))
-            row_box.addLayout(col, 1)
-        pbox.addLayout(row_box)
-        legend = QHBoxLayout()
-        for text, colour in (("found", GOOD), ("wrong class", "#eb6834"), ("extra", BAD),
-                             ("missed (shaded)", OK)):
-            chip = _label(text, "legendChip", wrap=False)
-            chip.setStyleSheet(f"background: {_tint(colour, 0.16)}; color: {colour};")
-            legend.addWidget(chip)
-        legend.addStretch(1)
-        pbox.addLayout(legend)
-        lay.addWidget(pics)
-
-    lay.addWidget(_label("Made with SegmentME", muted=True))
-    return page
-
-
-def render_report(dialog, scale=2.0) -> QPixmap:
-    """The report page as a sharp pixmap (`scale` x the screen pixels)."""
-    page = build_page(dialog)
-    page.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-    page.show()
-    page.adjustSize()
-    page.resize(page.width(), page.layout().totalHeightForWidth(page.width())
-                if page.layout().hasHeightForWidth() else page.sizeHint().height())
-    size = page.size()
-    pixmap = QPixmap(int(size.width() * scale), int(size.height() * scale))
-    pixmap.setDevicePixelRatio(scale)
-    pixmap.fill(page.palette().color(QPalette.ColorRole.Window))
-    page.render(pixmap)
-    page.hide()
-    page.deleteLater()
-    return pixmap
-
-
-def save_report(dialog, path) -> bool:
-    """Write `dialog`'s results as one PNG page to `path`."""
-    path = Path(path)
-    if path.suffix.lower() != ".png":
-        path = path.with_suffix(".png")
-    pixmap = render_report(dialog)
-    ok = pixmap.save(str(path), "PNG")
-    logger.info("Test Trained Model: report %s %s (%dx%d px)", "saved to" if ok else
-                "could NOT be saved to", path, pixmap.width(), pixmap.height())
-    return ok

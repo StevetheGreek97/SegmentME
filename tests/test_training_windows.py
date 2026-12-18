@@ -499,11 +499,37 @@ def test_why_no_gpu_is_none_with_a_gpu_or_on_a_mac(monkeypatch):
     import torch
     from services import hardware
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     assert hardware.why_no_gpu() is None
     monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
     monkeypatch.setattr(torch.version, "cuda", "12.6")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert hardware.why_no_gpu() is None
+
+
+@pytest.mark.parametrize("built, machine, words", [
+    (False, "arm64", "built without Apple GPU"),
+    (True, "x86_64", "Apple Silicon Mac"),
+    (True, "arm64", "macOS 12.3"),
+])
+def test_why_no_gpu_on_a_mac_without_mps(monkeypatch, built, machine, words):
+    import torch
+    from services import hardware
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: machine)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: built)
+    assert words in hardware.why_no_gpu()
+
+
+def test_mac_training_runs_on_apple_gpu(monkeypatch):
+    import torch
+    from services import hardware
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    info = hardware.describe_device()
+    assert info.device == "mps" and info.fast
 
 
 def test_training_dialog_says_why_there_is_no_gpu(window, qapp, monkeypatch):

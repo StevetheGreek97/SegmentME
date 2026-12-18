@@ -146,6 +146,8 @@ def system_report() -> str:
                     props = torch.cuda.get_device_properties(i)
                     add(f"GPU {i}", f"{props.name}, {_gb(props.total_memory)} "
                                     f"(CUDA {torch.version.cuda})")
+            elif sys.platform == "darwin" and torch.backends.mps.is_available():
+                add("GPU", "Apple Silicon GPU (MPS)")
             else:
                 from services.hardware import why_no_gpu
                 add("GPU", f"none usable (CPU only): {why_no_gpu() or 'no CUDA on this OS'}")

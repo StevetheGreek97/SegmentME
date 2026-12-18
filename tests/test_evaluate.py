@@ -1,4 +1,4 @@
-"""Model -> Test Trained Model… (core/trainer/evaluate.py,
+"""Model -> Evaluate Model (Test Set)… / Validate Model (Validation Set)… (core/trainer/evaluate.py,
 ui/dialogs/evaluation_dialog.py): a trained model scored on annotated test
 images it never saw, with what it got right and wrong per image."""
 import json
@@ -76,16 +76,79 @@ class FakeYOLO:
         return [SimpleNamespace(boxes=boxes, masks=masks)]
 
 
+class FakeMetrics:
+    """What ultralytics' model.val() returns for a segmentation model, the
+    parts yolo_validation reads."""
+
+    def __init__(self, names):
+        import numpy as np
+        self.names = names
+        self.ap_class_index = np.array([0, 1])
+        self.nt_per_class = np.array([3, 2])
+        self.nt_per_image = np.array([2, 1])
+        self.speed = {"preprocess": 1.04, "inference": 40.0, "postprocess": 3.0}
+        px = np.linspace(0, 1, 1000)
+        curve = np.vstack([1 - px, px])
+        self.box = SimpleNamespace(px=px, ap50=np.array([0.9, 0.5]))
+        self.seg = SimpleNamespace(px=px, ap50=np.array([0.8, 0.4]))
+        self.curves_results = [[px, curve, "Recall", "Precision"],
+                               [px, curve, "Confidence", "F1"],
+                               [px, curve, "Confidence", "Precision"],
+                               [px, curve, "Confidence", "Recall"]] * 2
+        self.confusion_matrix = SimpleNamespace(matrix=np.array(
+            [[2, 0, 0], [1, 1, 0], [0, 1, 0]], float))
+
+    def mean_results(self):
+        return [0.8, 0.7, 0.7, 0.5, 0.75, 0.65, 0.6, 0.4]
+
+    def class_result(self, i):
+        return [0.9, 0.8, 0.9, 0.6, 0.85, 0.7, 0.8, 0.5] if i == 0 else \
+            [0.7, 0.6, 0.5, 0.4, 0.65, 0.6, 0.4, 0.3]
+
+
+def _fake_val(self, **kwargs):
+    """FakeYOLO.val: records what it was given and what the copied dataset
+    held at that moment."""
+    import json as _json
+    data = Path(kwargs["data"])
+    FakeYOLO.val_calls.append({
+        **kwargs, "yaml": _json.loads(data.read_text()),
+        "labels": {f.name: f.read_text() for f in sorted((data.parent / "labels").glob("*.txt"))},
+        "images": sorted(f.name for f in (data.parent / "images").iterdir())})
+    if FakeYOLO.val_error:
+        raise RuntimeError(FakeYOLO.val_error)
+    return FakeMetrics(dict(self.names))
+
+
+FakeYOLO.val = _fake_val
+
+
+TEMP_BEFORE = [set()]
+
+
+def _val_temp_dirs():
+    import tempfile
+    return set(Path(tempfile.gettempdir()).glob("segmentme-val-*"))
+
+
 @pytest.fixture
 def fake_yolo(monkeypatch):
+    TEMP_BEFORE[0] = _val_temp_dirs()
     import ultralytics
     monkeypatch.setattr(ultralytics, "YOLO", FakeYOLO)
     FakeYOLO.calls = []
+    FakeYOLO.val_calls = []
+    FakeYOLO.val_error = None
+
+
+# The fake model's scenario is built for these (the defaults are val's 0.001 / 0.7).
+SCENARIO = {"conf": 0.25, "nms_iou": 0.2}
 
 
 def _run(root, tmp_path, **extra):
     request = {"model": str(tmp_path / "best.pt"), "data": str(root / "data.yaml"),
-               "split": "test", "output_dir": str(tmp_path / "out"), "device": "cpu", **extra}
+               "split": "test", "output_dir": str(tmp_path / "out"), "device": "cpu",
+               **SCENARIO, **extra}
     return evaluate.run(request), tmp_path / "out"
 
 
@@ -153,6 +216,26 @@ def test_results_go_next_to_the_training_run(tmp_path):
     assert evaluate.output_dir_for(run_best, tmp_path / "proj") == run_best.parents[1] / "evaluation_best"
     assert (evaluate.output_dir_for(tmp_path / "x" / "seeds.pt", tmp_path / "proj")
             == tmp_path / "proj" / "evaluations" / "seeds")
+    # Validation has its own folder: it never overwrites the test results.
+    assert (evaluate.output_dir_for(run_best, tmp_path / "proj", "val")
+            == run_best.parents[1] / "validation_best")
+    assert (evaluate.output_dir_for(tmp_path / "x" / "seeds.pt", tmp_path / "proj", "val")
+            == tmp_path / "proj" / "evaluations" / "seeds_validation")
+
+
+def test_saved_results_are_found_per_set(tmp_path):
+    best = tmp_path / "proj" / "trainings" / "t" / "run" / "weights" / "best.pt"
+    old = evaluate.output_dir_for(best, tmp_path)
+    old.mkdir(parents=True)
+    # An older validation run, saved in the evaluation folder before the split.
+    (old / evaluate.RESULT_FILE).write_text(json.dumps({"split": "val", "images": 4}))
+    assert evaluate.saved_result_for(best, tmp_path, "test") == (None, old)
+    result, folder = evaluate.saved_result_for(best, tmp_path, "val")
+    assert result["images"] == 4 and folder == old
+    new = evaluate.output_dir_for(best, tmp_path, "val")
+    new.mkdir()
+    (new / evaluate.RESULT_FILE).write_text(json.dumps({"split": "val", "images": 9}))
+    assert evaluate.saved_result_for(best, tmp_path, "val")[0]["images"] == 9
 
 
 # --------------------------------------------------------------- end to end
@@ -198,8 +281,14 @@ def test_the_settings_change_the_test(tmp_path, fake_yolo):
 
 def test_without_settings_the_defaults_are_used(tmp_path, fake_yolo):
     root = _project(tmp_path)
-    code, out = _run(root, tmp_path, imgsz=0)              # 0: as trained
+    request = {"model": str(tmp_path / "best.pt"), "data": str(root / "data.yaml"),
+               "split": "test", "output_dir": str(tmp_path / "out"), "device": "cpu",
+               "imgsz": 0}                                # 0: as trained
+    code, out = evaluate.run(request), tmp_path / "out"
     assert code == 0
+    assert (evaluate.DEFAULT_CONF, evaluate.IOU_MATCH, evaluate.NMS_IOU) == (0.001, 0.5, 0.7)
+    result = evaluate.load_result(out)
+    assert (result["conf"], result["iou_match"], result["nms_iou"]) == (0.001, 0.5, 0.7)
     assert {c["iou"] for c in FakeYOLO.calls} == {evaluate.NMS_IOU}
     assert {c["imgsz"] for c in FakeYOLO.calls} == {320}
     result = evaluate.load_result(out)
@@ -264,7 +353,11 @@ def test_window_lists_trained_models_and_test_images(main_stub):
     assert d.model_path() == str(best)
     assert d.model_box.itemText(0) == "seeds / run"
     assert d.model_box.itemData(d.model_box.count() - 1) == BROWSE
-    assert d.split_box.itemText(0) == "Test images (2 annotated)"
+    assert d.split_box.itemText(0) == "Test set (2 annotated)"
+    assert d.split_box.itemText(1) == "Validation set (0 annotated)"
+    assert d.split() == "test" and d.split_badge.text() == "TEST SET"
+    assert d.windowTitle() == "Model Evaluation: Test Set"
+    assert d.test_button.text().strip() == "Evaluate"
     assert not d.notice.isVisibleTo(d)
     assert not d.results.isVisibleTo(d)                 # never tested yet
     assert d.empty.isVisibleTo(d)                       # says so, in the free space
@@ -293,18 +386,19 @@ def test_window_settings_go_into_the_request_and_are_remembered(main_stub, monke
 
     monkeypatch.setattr(evaluation_dialog, "EvaluationWorker", Worker)
     d = evaluation_dialog.EvaluationDialog(main)
-    assert d.settings() == {"conf": 0.25, "iou_match": 0.5, "nms_iou": 0.2, "imgsz": 0}
+    # Ultralytics val's values by default; no "Defaults" button.
+    assert d.settings() == {"conf": 0.001, "iou_match": 0.5, "nms_iou": 0.7, "imgsz": 0}
+    from PyQt6.QtWidgets import QPushButton
+    assert "Defaults" not in [b.text() for b in d.settings_panel.findChildren(QPushButton)]
     d.setting_boxes["conf"].setValue(0.5)
     d.setting_boxes["imgsz"].setValue(1024)
     d.start()
     d.thread.wait(5000)
     assert asked[0]["conf"] == 0.5 and asked[0]["imgsz"] == 1024
-    assert asked[0]["iou_match"] == 0.5 and asked[0]["nms_iou"] == 0.2
+    assert asked[0]["iou_match"] == 0.5 and asked[0]["nms_iou"] == 0.7
     d.deleteLater()
     again = evaluation_dialog.EvaluationDialog(main)       # remembered
     assert again.settings()["conf"] == 0.5 and again.settings()["imgsz"] == 1024
-    again.reset_settings()
-    assert again.settings() == {"conf": 0.25, "iou_match": 0.5, "nms_iou": 0.2, "imgsz": 0}
     again.deleteLater()
 
 
@@ -324,29 +418,27 @@ def test_window_shows_saved_results_and_jumps_to_an_image(main_stub, tmp_path, f
     main, root, best = main_stub
     out = evaluate.output_dir_for(best, root)
     assert evaluate.run({"model": str(best), "data": str(root / "data.yaml"),
-                         "output_dir": str(out), "device": "cpu"}) == 0
+                         "output_dir": str(out), "device": "cpu", **SCENARIO}) == 0
     d = EvaluationDialog(main)                         # tested before: shown at once
     assert d.results.isVisibleTo(d)
-    assert d.tiles["Objects found"].value.text() == "60%"
-    assert d.tiles["Objects found"].detail.text() == "3 of 5"
+    assert d.tiles["Recall"].value.text() == "0.600"
+    assert d.tiles["Recall"].detail.text() == "3 TP / 5 annotated"
+    assert list(d.tiles) == ["Precision", "Recall", "F1", "Mask mAP50", "Mask mAP50-95"]
     assert not hasattr(d, "verdict")                   # no comment card: numbers only
-    assert "tested" in d.about.text() and "at least 0.25" in d.about.text()
+    assert "tested" in d.about.text() and "confidence ≥ 0.25" in d.about.text()
+    assert "test set, 2 images" in d.about.text()
+    assert not d.split_note.isVisibleTo(d)             # a test score: no warning
     assert not d.empty.isVisibleTo(d)
     heads = [d.images.horizontalHeaderItem(c).text() for c in range(d.images.columnCount())]
-    assert heads == ["Image", "Objects", "Found", "Missed", "Extra", "Wrong class"]
+    assert heads == ["Image", "Instances", "TP", "FN", "FP", "Wrong class"]
     assert d.images.rowCount() == 2 and d.images.item(0, 0).text() == "bad.jpg"
     assert not d.picture._pixmap.isNull()               # the worst image's picture
     d.show_in_app(0)
     assert main.shown == [2]                            # bad.jpg is image 3 of the project
     assert d.mixups.heads() == ["“disc”", "“ring”", "missed", "Total"]
     assert d.mixups.rows == ["disc", "ring", "nothing"]
-    assert d.png_button.isEnabled()
-    png = tmp_path / "report"                           # .png is added
-    assert d.save_png(png)
-    from PyQt6.QtGui import QImage
-    image = QImage(str(png) + ".png")
-    assert image.width() == 2800 and image.height() > 1000   # one sharp page
-    assert d.classes.rowCount() == 2
+    assert not hasattr(d, "png_button") and not hasattr(d, "save_png")   # removed
+    assert [d.classes.item(r, 0).text() for r in range(3)] == ["all", "disc", "ring"]
     d.deleteLater()
 
 
@@ -391,9 +483,14 @@ def test_actions_menu_opens_the_test_window(qapp, tmp_path, no_popups, monkeypat
     win = MainApp(db_path=db)
     initialize_project(win, db)
     labels = [a.text() for a in win.menu_bar.menu("Model").actions()]
-    assert labels.index("Test Trained Model…") == labels.index("Train Custom Model…") + 1
-    dialog = win.test_trained_model()
-    assert dialog.isVisible() and win.test_trained_model() is not dialog   # a fresh window
+    at = labels.index("Train Custom Model…")
+    assert labels[at + 1:at + 3] == ["Evaluate Model (Test Set)…",
+                                     "Validate Model (Validation Set)…"]
+    dialog = win.evaluate_model()
+    assert dialog.isVisible() and dialog.split() == "test"
+    again = win.validate_model()
+    assert again is not dialog and again.split() == "val"          # a fresh window
+    assert again.title_label.text() == "Model validation"
     win._evaluation_dialog.close()
     win.state_manager.db.conn.close()
 
@@ -428,3 +525,331 @@ def test_mixup_chart_cells_and_tooltips(qapp):
     assert chart.cell_at(chart.rect().topLeft()) is None
     chart.grab()                                       # paints without error
     chart.deleteLater()
+
+
+# ------------------------------------------------- the standard validation
+def test_standard_validation_tables_curves_and_matrix(tmp_path, fake_yolo):
+    root = _project(tmp_path, names=("ring", "other", "disc"))   # other numbers than the model
+    labels_before = {f.name: f.read_text() for f in (root / "labels").iterdir()}
+    code, out = _run(root, tmp_path)
+    assert code == 0
+    call, = FakeYOLO.val_calls
+    assert call["project"] == str(out) and call["name"] == evaluate.YOLO_DIR
+    assert call["plots"] and call["workers"] == 0 and call["device"] == "cpu"
+    assert call["yaml"]["names"] == {"0": "disc", "1": "ring"}        # the model's classes
+    assert call["images"] == ["0001_good.jpg", "0002_bad.jpg"]
+    # project ring (0) / disc (2) renumbered to the model's ring (1) / disc (0)
+    project_good = labels_before["good.txt"].split()
+    copied_good = call["labels"]["0001_good.txt"].split()
+    assert {"0": "1", "2": "0"}[project_good[0]] == copied_good[0]
+    assert copied_good[1:] == project_good[1:len(copied_good)]
+    # the project is untouched, the copies are gone
+    assert {f.name: f.read_text() for f in (root / "labels").iterdir()} == labels_before
+    assert not (root / "labels.cache").exists()
+    assert _val_temp_dirs() == TEMP_BEFORE[0]
+
+    yolo = evaluate.load_result(out)["yolo"]
+    assert [r["class"] for r in yolo["table"]] == ["all", "disc", "ring"]
+    assert yolo["table"][0]["images"] == 2 and yolo["table"][0]["instances"] == 5
+    assert yolo["table"][1]["Mask mAP50"] == 0.8 and yolo["table"][2]["Box P"] == 0.7
+    assert yolo["table"][0]["Box F1"] == pytest.approx(
+        (2 * 0.9 * 0.8 / 1.7 + 2 * 0.7 * 0.6 / 1.3) / 2)          # mean of the classes
+    assert yolo["table"][2]["Mask F1"] == pytest.approx(2 * 0.65 * 0.6 / 1.25)
+    assert [(c["kind"], c["key"]) for c in yolo["curves"]] == [
+        (k, key) for k in ("Box", "Mask") for key in ("PR", "F1", "P", "R")]
+    pr = yolo["curves"][4]
+    assert len(pr["x"]) == evaluate.CURVE_POINTS
+    assert pr["all"]["label"] == "all classes 0.600 mAP50"
+    assert [c["value"] for c in pr["classes"]] == ["0.800", "0.400"]
+    assert yolo["curves"][5]["all"]["label"].startswith("all classes ")
+    assert "confusion" not in yolo                 # only the one at the chosen thresholds
+    assert yolo["speed"]["inference"] == 40.0
+
+
+def test_a_failed_standard_validation_keeps_the_rest(tmp_path, fake_yolo):
+    root = _project(tmp_path)
+    FakeYOLO.val_error = "out of memory"
+    code, out = _run(root, tmp_path)
+    result = evaluate.load_result(out)
+    assert code == 0 and result["overall"]["recall"] > 0
+    assert result["yolo"] == {"error": "out of memory"}
+    assert _val_temp_dirs() == TEMP_BEFORE[0]
+
+
+def test_standard_validation_can_be_left_out(tmp_path, fake_yolo):
+    code, out = _run(_project(tmp_path), tmp_path, yolo_val=False)
+    assert code == 0 and FakeYOLO.val_calls == []
+    assert evaluate.load_result(out)["yolo"] is None
+
+
+def test_window_draws_the_metrics_and_curves(main_stub, tmp_path, fake_yolo):
+    from ui.dialogs.evaluation_dialog import EvaluationDialog
+    main, root, _best = main_stub
+    _code, out = _run(root, tmp_path)
+    d = EvaluationDialog(main)
+    d.show_result(evaluate.load_result(out), out)
+    assert d.tabs.tabText(d.tabs.indexOf(d.curves_page)) == "Curves"
+    assert d.yolo_stack.currentIndex() == 0
+    assert not hasattr(d, "yolo_table")        # one table: at the chosen thresholds
+    assert "0.001" in d.yolo_note.text() and "YOLO" not in d.yolo_note.text()
+    grid = d.yolo_curves
+    assert grid.kind() == "Mask"
+    assert "0.600 mAP50" in grid.plots["PR"].title_text
+    assert grid.plots["F1"].marks["conf"] == 0.25               # the chosen confidence
+    assert "conf" not in grid.plots["PR"].marks                 # PR has no confidence axis
+    best_x, best_y = grid.plots["F1"].marks["best"]             # where the title says
+    assert f"{best_y:.2f} at {best_x:.3f}" in grid.plots["F1"].title_text
+    assert [name for name, _x, _y in grid.plots["PR"].lines] == [
+        "disc (0.800 mAP50)", "ring (0.400 mAP50)", "all classes"]
+    grid.set_kind("Box")
+    assert "0.700 mAP50" in grid.plots["PR"].title_text
+    values = dict(grid.plots["F1"].values_at(0.0))
+    assert values["disc"] == pytest.approx(1.0) and values["ring"] == pytest.approx(0.0)
+    assert "disc" in grid.legend.text() and "all classes" in grid.legend.text()
+    d.resize(1200, 900)
+    d.show()
+    assert "≥ 0.25" in d.confusion_note.text()        # one matrix: at the chosen thresholds
+    d.close()
+    d.deleteLater()
+
+
+def test_window_without_curves_says_how_to_get_them(main_stub, tmp_path, fake_yolo):
+    from ui.dialogs.evaluation_dialog import EvaluationDialog
+    main, root, _best = main_stub
+    _code, out = _run(root, tmp_path, yolo_val=False)
+    d = EvaluationDialog(main)
+    d.show_result(evaluate.load_result(out), out)
+    assert d.yolo_stack.currentIndex() == 1 and "press Evaluate" in d.yolo_missing.text()
+    result = evaluate.load_result(out)
+    result["yolo"] = {"error": "out of memory"}
+    d.show_result(result, out)
+    assert "could not be computed: out of memory" in d.yolo_missing.text()
+    d.deleteLater()
+
+
+def test_f1():
+    assert evaluate.f1(0.5, 0.5) == 0.5
+    assert evaluate.f1(1.0, 0.0) == 0.0 and evaluate.f1(0.0, 0.0) == 0.0
+
+
+def test_images_are_linked_and_the_originals_stay(tmp_path, fake_yolo, monkeypatch):
+    root = _project(tmp_path)
+    before = {f.name: f.read_bytes() for f in (root / "images").iterdir()}
+    links = []
+    real = evaluate.os.symlink
+    monkeypatch.setattr(evaluate.os, "symlink", lambda s, t: links.append(s) or real(s, t))
+    code, out = _run(root, tmp_path)
+    assert code == 0 and len(links) == 2
+    assert FakeYOLO.val_calls[0]["images"] == ["0001_good.jpg", "0002_bad.jpg"]
+    temp = Path(FakeYOLO.val_calls[0]["data"]).parent
+    assert not temp.exists() and not str(temp).startswith(str(out))  # links removed...
+    assert {f.name: f.read_bytes() for f in (root / "images").iterdir()} == before  # ...not images
+
+
+def test_link_falls_back_to_a_copy(tmp_path, monkeypatch):
+    source = tmp_path / "a.jpg"
+    source.write_bytes(b"jpeg")
+    assert evaluate._link_or_copy(source, tmp_path / "linked.jpg") == "link"
+    assert (tmp_path / "linked.jpg").is_symlink()
+    assert (tmp_path / "linked.jpg").read_bytes() == b"jpeg"
+
+    def no_links(*a):
+        raise OSError(1314, "A required privilege is not held by the client")
+    monkeypatch.setattr(evaluate.os, "symlink", no_links)
+    assert evaluate._link_or_copy(source, tmp_path / "copied.jpg") == "copy"
+    assert (tmp_path / "copied.jpg").read_bytes() == b"jpeg"
+
+
+def test_an_unreachable_image_says_so(tmp_path, fake_yolo, monkeypatch):
+    root = _project(tmp_path)
+
+    def broken(source, target):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(evaluate, "_link_or_copy", broken)
+    code, out = _run(root, tmp_path)
+    error = evaluate.load_result(out)["yolo"]["error"]
+    assert code == 0 and "still connected" in error and "Input/output error" in error
+    assert _val_temp_dirs() == TEMP_BEFORE[0]
+
+
+def test_window_is_laid_out_for_reading(main_stub, tmp_path, fake_yolo):
+    """Settings in one row without help text, flat tabs, metrics first, the
+    curves in one row when wide and two by two when narrow."""
+    from PyQt6.QtWidgets import QLabel
+    from ui.dialogs.evaluation_dialog import SETTINGS, EvaluationDialog
+    main, root, _best = main_stub
+    _code, out = _run(root, tmp_path)
+    d = EvaluationDialog(main)
+    texts = [w.text() for w in d.settings_panel.findChildren(QLabel)]
+    assert texts == [label for _k, label, *_r in SETTINGS]          # labels only
+    assert all(d.setting_boxes[k].toolTip() for k, *_r in SETTINGS)  # help on hover
+    d.show_result(evaluate.load_result(out), out)
+    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == [
+        "Metrics", "Curves", "Confusion", "Images", "Log"]
+    assert d.tabs.currentWidget() is d.metrics_page          # the numbers first
+    grid = d.yolo_curves
+    grid.resize(1400, 400)
+    grid._arrange(4 if grid.width() >= grid.WIDE else 2)
+    assert grid.columns == 4
+    grid._arrange(2)
+    assert grid.grid.getItemPosition(grid.grid.indexOf(grid.plots["P"]))[:2] == (1, 0)
+    d.deleteLater()
+
+
+def test_curve_hover_shows_values_without_error(qapp, monkeypatch):
+    from PyQt6.QtCore import QPointF
+    from ui.dialogs import yolo_charts
+    plot = yolo_charts.CurvePlot()
+    plot.resize(400, 300)
+    plot.show()
+    plot.set_curve({"kind": "Mask", "key": "F1", "title": "F1-confidence",
+                    "x_label": "Confidence", "y_label": "F1", "x": [0.0, 0.5, 1.0],
+                    "classes": [{"name": "disc", "value": 0.9, "y": [0.1, 0.9, 0.2]}],
+                    "all": {"label": "all classes 0.90 at 0.500", "y": [0.1, 0.9, 0.2]}})
+    shown = []
+    monkeypatch.setattr(yolo_charts.QToolTip, "showText", lambda *a: shown.append(a))
+    centre = plot.plotItem.vb.sceneBoundingRect().center()
+    plot._hover(QPointF(centre))
+    assert shown and "disc" in shown[0][1]
+    plot.close()
+
+
+def test_metrics_table_counts_and_bars(main_stub, tmp_path, fake_yolo):
+    """One table at the chosen thresholds: "all" first, TP / FP / FN that add
+    up, and the same metrics as bars; the error breakdown beside the matrix."""
+    from ui.dialogs.eval_charts import class_counts
+    from ui.dialogs.evaluation_dialog import CLASS_HEADS, EvaluationDialog
+    main, root, _best = main_stub
+    _code, out = _run(root, tmp_path)
+    result = evaluate.load_result(out)
+    d = EvaluationDialog(main)
+    d.show_result(result, out)
+    col = {h: CLASS_HEADS.index(h) for h in CLASS_HEADS}
+    cell = lambda r, h: d.classes.item(r, col[h]).text()
+    assert cell(0, "Class") == "all" and d.classes.item(0, 0).font().bold()
+    assert cell(0, "TP") == "3" and cell(0, "Instances") == "5" and cell(0, "FN") == "2"
+    for r in (1, 2):                    # per class: TP + FN = instances
+        assert int(cell(r, "TP")) + int(cell(r, "FN")) == int(cell(r, "Instances"))
+    counts = class_counts(result)
+    assert counts["disc"]["wrong"] == 1 and counts["ring"]["extra"] == 1
+    assert counts["ring"]["fn"] == 1
+    assert sum(int(cell(r, "FP")) for r in (1, 2)) == int(cell(0, "FP"))
+    assert d.classes.isColumnHidden(col["Note"]) == (not any(
+        cell(r, "Note") for r in range(d.classes.rowCount())))
+    bars = d.metric_bars
+    assert bars.groups == ["all", "disc", "ring"] and len(bars.bars) == 15
+    x0, x1, top, text = bars.bars[0]
+    assert bars.bar_at((x0 + x1) / 2, top / 2) == text and text.startswith("all · Precision")
+    assert bars.bar_at(5.0, 0.5) is None
+    d.resize(1300, 900)
+    d.tabs.setCurrentWidget(d.confusion_page)
+    d.show()
+    breakdown = d.breakdown
+    assert [name for name, _c in breakdown.rows] == ["disc", "ring"]
+    rect, key, n = breakdown.segments(0)[0]
+    assert key == "tp" and breakdown.part_at(rect.center().toPoint())[1:] == ("tp", n)
+    d.close()
+    d.deleteLater()
+
+
+def test_right_click_exports_data_and_ggplot_images(main_stub, tmp_path, fake_yolo):
+    """Every chart and table: Export data… (CSV) and Export image… (plotnine),
+    both off until there is something to export."""
+    from PyQt6.QtCore import Qt
+    from ui.dialogs import plot_export
+    from ui.dialogs.evaluation_dialog import EvaluationDialog
+    main, root, _best = main_stub
+    d = EvaluationDialog(main)
+    widgets = {"curve": d.yolo_curves.plots["F1"], "bars": d.metric_bars.plot,
+               "matrix": d.mixups, "errors": d.breakdown, "table": d.classes,
+               "images": d.images}
+    for w in widgets.values():
+        assert w.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+        assert not plot_export.has_data(w)                 # nothing tested yet
+    _code, out = _run(root, tmp_path)
+    d.show_result(evaluate.load_result(out), out)
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    for name, w in widgets.items():
+        assert plot_export.has_data(w), name
+        csv = plot_export.export_data(w, folder / name)      # .csv added
+        assert csv.suffix == ".csv" and csv.stat().st_size > 0
+        png = plot_export.export_image(w, folder / f"{name}.png")
+        assert png.stat().st_size > 5000, name
+    import pandas as pd
+    curve = pd.read_csv(folder / "curve.csv")
+    assert list(curve.columns) == ["Confidence", "disc", "ring", "all classes"]
+    table = pd.read_csv(folder / "table.csv")
+    assert list(table["Class"]) == ["all", "disc", "ring"]
+    precision = evaluate.load_result(out)["overall"]["precision"]
+    assert table.loc[0, "Precision"] == pytest.approx(precision, abs=1e-12)   # not rounded
+    matrix = pd.read_csv(folder / "matrix.csv")
+    assert list(matrix.iloc[:, 0]) == ["disc", "ring", "background"]
+    svg = plot_export.export_image(widgets["bars"], folder / "bars.svg")
+    assert svg.read_text().lstrip().startswith("<?xml")
+    d.deleteLater()
+
+
+def test_many_classes_keep_room_in_the_bars(qapp):
+    """7+ classes: each class keeps its width (the chart scrolls), long names
+    are shortened under the axis, no values printed on the bars; the export
+    slants the names."""
+    from ui.dialogs import plot_export
+    from ui.dialogs.eval_charts import METRIC_COLOURS, MetricBars
+    rows = [(f"class number {i} with a long name", {m: 0.5 + i / 40 for m in METRIC_COLOURS})
+            for i in range(12)]
+    bars = MetricBars()
+    bars.set_rows(rows)
+    assert bars.plot.minimumWidth() >= 12 * bars.GROUP_WIDTH
+    ticks = bars.plot.getAxis("bottom")._tickLevels[0]
+    assert all(len(label) <= bars.NAME_CHARS for _x, label in ticks)
+    import pyqtgraph as pg
+    assert not [i for i in bars.plot.items() if isinstance(i, pg.TextItem)]
+    assert bars.bar_at(*(lambda b: ((b[0] + b[1]) / 2, 0.1))(bars.bars[0])).startswith(
+        "class number 0 with a long name")              # full name on hover
+    plot, (width, _h) = plot_export.bars_figure(rows, METRIC_COLOURS)
+    assert width > 12
+    bars.set_rows(rows[:3])
+    assert bars.plot.minimumWidth() == 0
+
+
+def test_export_error_says_when_plotnine_is_missing():
+    """Without plotnine, Export image explains the install, not a file error."""
+    from ui.dialogs.plot_export import export_error_text
+    text = export_error_text("/x/cm.png", ModuleNotFoundError("No module named 'plotnine'", name="plotnine"))
+    assert "not installed" in text and "pip install plotnine" in text and "CSV" in text
+    assert "Could not write /x/cm.png" in export_error_text("/x/cm.png", PermissionError("denied"))
+
+
+def test_validation_is_kept_apart_from_evaluation(main_stub, tmp_path, fake_yolo):
+    """Test set and validation set: own words, own badge, own results, and the
+    validation score carries a warning."""
+    from ui.dialogs.evaluation_dialog import VAL_NOTE, EvaluationDialog
+    main, root, best = main_stub
+    d = EvaluationDialog(main, split="val")             # no validation images yet
+    assert d.split() == "val" and d.split_badge.text() == "VALIDATION SET"
+    assert d.windowTitle() == "Model Validation: Validation Set"
+    assert d.test_button.text().strip() == "Validate" and d.empty_title.text() == "Not validated yet"
+    assert "validation set has no annotated images" in d.notice.text()
+    d.start()
+    assert not d.running()                               # refused
+    d.deleteLater()
+
+    lines = (root / "autosplit_test.txt").read_text()
+    (root / "autosplit_val.txt").write_text(lines)
+    data = {"model": str(best), "data": str(root / "data.yaml"), "device": "cpu", **SCENARIO}
+    assert evaluate.run({**data, "split": "test",
+                         "output_dir": str(evaluate.output_dir_for(best, root))}) == 0
+    assert evaluate.run({**data, "split": "val", "conf": 0.5,
+                         "output_dir": str(evaluate.output_dir_for(best, root, "val"))}) == 0
+    d = EvaluationDialog(main)                          # the test set by default
+    assert "test set" in d.about.text() and "confidence ≥ 0.25" in d.about.text()
+    assert not d.split_note.isVisibleTo(d)
+    d.split_box.setCurrentIndex(d.split_box.findData("val"))
+    assert d.title_label.text() == "Model validation" and d.results.isVisibleTo(d)
+    assert "validation set" in d.about.text() and "confidence ≥ 0.5" in d.about.text()
+    assert d.split_note.isVisibleTo(d) and d.split_note.text() == VAL_NOTE
+    assert d.result_dir.name == "validation_best"
+    d.split_box.setCurrentIndex(d.split_box.findData("test"))
+    assert d.title_label.text() == "Model evaluation" and "test set" in d.about.text()
+    d.deleteLater()

@@ -95,20 +95,36 @@ def _run_yolo(request):
     from PIL import Image
     from ultralytics import YOLO
 
+    from core import device as devices
+
     paths = request["image_paths"]
+    device = devices.best_device()
     _log(f"YOLO inference: {len(paths)} image(s) | model: {os.path.basename(request['model_path'])}"
-         f" | conf={float(request['conf']):g}, image size={tuple(request['dims'])}")
+         f" | conf={float(request['conf']):g}, image size={tuple(request['dims'])} | device: {device}")
     model = YOLO(request["model_path"])
+
+    def predict(image_path):
+        return model.predict(
+            image_path, save_txt=False, save_crop=False, imgsz=request["dims"],
+            verbose=False, conf=request["conf"], iou=0.2, agnostic_nms=True,
+            device=devices.for_ultralytics(device),
+        )
+
     for index, image_path in enumerate(paths, start=1):
         start = time.perf_counter()
         _log(f"[{index}/{len(paths)}] {os.path.basename(image_path)}")
         try:
             _emit({"status": "processing", "image": image_path})
             Image.open(image_path).convert("RGB")  # fail fast on unreadable files
-            results = model.predict(
-                image_path, save_txt=False, save_crop=False, imgsz=request["dims"],
-                verbose=False, conf=request["conf"], iou=0.2, agnostic_nms=True,
-            )
+            try:
+                results = predict(image_path)
+            except Exception as exc:
+                if device == "cpu" or not devices.is_gpu_error(exc):
+                    raise
+                _log(f"  The graphics card failed ({str(exc).splitlines()[0]}); "
+                     "continuing on the CPU")
+                device = "cpu"
+                results = predict(image_path)
             masks_xy = results[0].masks.xy if results[0].masks else []
             class_ids = results[0].boxes.cls.tolist() if results[0].boxes is not None else []
             class_names = [model.names[int(i)] for i in class_ids]
@@ -301,8 +317,6 @@ def _hires_image(image_path, predictor, settings, conf, device, workdir, tiles):
 def _run_hires(request):
     import tempfile
 
-    import torch
-
     try:
         from hires.processing.predictor import YOLOSegPredictor
     except ImportError:
@@ -313,7 +327,8 @@ def _run_hires(request):
 
     paths = request["image_paths"]
     settings = _hires_settings(request)
-    device = 0 if torch.cuda.is_available() else "cpu"
+    from core import device as devices
+    device = devices.for_ultralytics(devices.best_device())
     conf = float(request["conf"])
     workdir = tempfile.gettempdir()
     _cleanup_stale_hires_dirs()
@@ -321,7 +336,7 @@ def _run_hires(request):
     model_name = os.path.basename(request["model_path"])
     tile_w, tile_h = settings["chunk_size"]
     _log(f"HiReS tiled inference: {len(paths)} image(s) | model: {model_name} | "
-         f"device: {'cuda:0' if device == 0 else 'cpu'}")
+         f"device: {'cuda:0' if device == 0 else device}")
     _log(f"Settings: conf={conf:g}, tile={tile_w} x {tile_h} px, overlap={settings['overlap']} px, "
          f"inference size={settings['imgsz']} px, edge filter={settings['edge_threshold']:g}, "
          f"NMS IoU={settings['iou_thresh']:g}")
@@ -476,9 +491,10 @@ def _run_sam2_generator(request, model):
 def _run_sam2_custom(request, model_path):
     import torch
 
+    from core.device import best_device
     from core.tools.sam2_loader import load_sam2_custom_model
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(best_device())
     _log(f"SAM automatic segmentation: {len(request['image_paths'])} image(s) | "
          f"custom model: {os.path.basename(model_path)} | device: {device}")
     _emit({"status": "loading_model", "variant": os.path.basename(model_path)})
@@ -487,7 +503,6 @@ def _run_sam2_custom(request, model_path):
 
 def _run_cellpose_sam(request, model_path):
     import numpy as np
-    import torch
 
     try:
         from cellpose import models as cellpose_models
@@ -498,13 +513,15 @@ def _run_cellpose_sam(request, model_path):
             "the SegmentME environment with:  pip install cellpose"
         )
 
+    from core.device import best_device
+
     paths = request["image_paths"]
+    # gpu=True: cellpose itself picks the NVIDIA GPU or Apple's (MPS)
+    gpu = best_device() != "cpu"
     _log(f"Cellpose-SAM segmentation: {len(paths)} image(s) | model: "
-         f"{os.path.basename(model_path)} | GPU: {torch.cuda.is_available()}")
+         f"{os.path.basename(model_path)} | device: {best_device()}")
     _emit({"status": "loading_model", "variant": os.path.basename(model_path)})
-    model = cellpose_models.CellposeModel(
-        gpu=torch.cuda.is_available(), pretrained_model=model_path
-    )
+    model = cellpose_models.CellposeModel(gpu=gpu, pretrained_model=model_path)
 
     for index, image_path in enumerate(paths, start=1):
         start = time.perf_counter()
@@ -567,7 +584,8 @@ def _run_sam(request):
             "Pick a SAM2 variant in Settings -> Models, or use the sidebar "
             "SAM tool for interactive SAM3 segmentation."
         )
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    from core.device import best_device
+    device = torch.device(best_device())
     _log(f"SAM automatic segmentation: {len(request['image_paths'])} image(s) | "
          f"model: {variant.label} | device: {device}")
     _emit({"status": "loading_model", "variant": variant.label})

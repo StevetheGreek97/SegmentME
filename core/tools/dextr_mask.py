@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QGraphicsEllipseItem, QGraphicsPolygonItem
 from PyQt6.QtCore import QPointF
 
 from core.tools.base import MaskTool
+from core.device import usable
 from services.logger import get_logger
 from services import model_store
 
@@ -18,7 +19,7 @@ from DEXTR.dataloaders.helpers import get_bbox, crop_from_bbox, fixed_resize, ma
 def load_dextr_model(device="cpu"):
     """The DEXTR model, ready to use (seconds; no Qt objects, so it can run
     on a worker thread)."""
-    device = torch.device(device if torch.cuda.is_available() else "cpu")
+    device = torch.device(usable(device))
     spec = model_store.MODELS["dextr"]
     model_path = model_store.find_checkpoint(spec.checkpoint)
     if model_path is None:
@@ -47,13 +48,19 @@ class DEXTRMasker(MaskTool):
 
         Args:
             host: the app as tools see it (core/tools/base.py).
-            device (str): Device to run the model on ('cpu' or 'cuda').
+            device (str): Device to load the model on ('cpu', 'cuda' or
+                'mps') when no model is given.
         """
         super().__init__(host)
-        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(usable(device))
 
-        # The DEXTR model (ToolManager may have loaded it on a worker thread)
+        # The DEXTR model (ToolManager may have loaded it on a worker thread,
+        # on the GPU or the CPU): inputs go wherever it is.
         self.model = model if model is not None else self._load_dextr_model()
+        try:
+            self.device = next(self.model.parameters()).device
+        except (AttributeError, StopIteration):
+            pass
 
         # Interactive extreme points
         self.extreme_points = []
@@ -175,7 +182,8 @@ class DEXTRMasker(MaskTool):
         extreme_heatmap = cstm_normalize(extreme_heatmap, 255)
 
         input_dextr = np.concatenate((resize_image, extreme_heatmap[:, :, np.newaxis]), axis=2)
-        inputs = torch.from_numpy(input_dextr.transpose((2, 0, 1))[np.newaxis, ...]).to(self.device)
+        # float32: Apple's GPU has no float64
+        inputs = torch.from_numpy(input_dextr.transpose((2, 0, 1))[np.newaxis, ...]).float().to(self.device)
         with torch.no_grad():
             outputs = self.model.forward(inputs)
             outputs = F.interpolate(outputs, size=(512, 512), mode="bilinear", align_corners=True)

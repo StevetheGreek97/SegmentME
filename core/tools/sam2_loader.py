@@ -29,15 +29,10 @@ def _is_config_lookup_error(exc) -> bool:
 
 
 def _is_cuda_error(exc) -> bool:
-    """Is a CUDA/driver failure anywhere in this exception's chain (Hydra
-    wraps the original error in its own InstantiationException)?"""
-    seen = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        if "CUDA" in str(exc) or type(exc).__name__ == "AcceleratorError":
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
+    """Is a GPU (CUDA or Apple MPS) failure anywhere in this exception's
+    chain (Hydra wraps the original error in its own InstantiationException)?"""
+    from core.device import is_gpu_error
+    return is_gpu_error(exc)
 
 
 @contextmanager
@@ -132,11 +127,12 @@ def _device_of(model):
 
 
 def _build_sam2(config_name, checkpoint, device):
-    """Build on `device`; a GPU that fails (busy, driver in a bad state)
+    """Build on `device`; a GPU that fails (busy, driver in a bad state,
+    an operation Apple's GPU lacks)
     falls back to the CPU instead of leaving the tool unusable. CPU models
     are built with CUDA hidden from sam2 (see _cuda_hidden)."""
     device = torch.device(device)
-    if device.type == "cuda":
+    if device.type != "cpu":               # an NVIDIA ("cuda") or Apple ("mps") GPU
         try:
             return _build_sam2_on(config_name, checkpoint, device)
         except Exception as exc:

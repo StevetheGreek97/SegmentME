@@ -308,11 +308,19 @@ class MainApp(QMainWindow):
     def popup_training_dialog(self):
         self.training.start()
 
-    def test_trained_model(self, model_path=None, start=False):
-        """Model → Test Trained Model…: score a model on the test images
-        (ui/dialogs/evaluation_dialog.py). One window, kept open beside the
-        main window; `start` runs the test right away (from the Training
-        Monitor's "Test this model")."""
+    def evaluate_model(self):
+        """Model → Evaluate Model (Test Set)…: the held-out test images."""
+        return self.test_trained_model(split="test")
+
+    def validate_model(self):
+        """Model → Validate Model (Validation Set)…: the validation images."""
+        return self.test_trained_model(split="val")
+
+    def test_trained_model(self, model_path=None, start=False, split=None):
+        """Score a model on the test (`split` "test") or validation ("val")
+        images (ui/dialogs/evaluation_dialog.py); None: the test set, if it
+        has images. One window, kept open beside the main window; `start`
+        runs it right away (from the Training Monitor's "Test this model")."""
         from ui.dialogs.evaluation_dialog import EvaluationDialog
         dialog = getattr(self, "_evaluation_dialog", None)
         if dialog is not None and dialog.running():
@@ -321,8 +329,9 @@ class MainApp(QMainWindow):
             return dialog
         if dialog is not None:
             dialog.deleteLater()
-        logger.info("Opening Test Trained Model (model %s, start %s)", model_path, start)
-        dialog = self._evaluation_dialog = EvaluationDialog(self, model_path)
+        logger.info("Opening the evaluation window (model %s, split %s, start %s)",
+                    model_path, split, start)
+        dialog = self._evaluation_dialog = EvaluationDialog(self, model_path, split)
         dialog.show()
         if start:
             dialog.start()

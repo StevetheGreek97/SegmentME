@@ -226,7 +226,7 @@ def load_sam3_predictor(device, checkpoint=None):
 
     if _triton_missing:
         _patch_nms_for_missing_triton()
-    if not torch.cuda.is_available():
+    if not torch.cuda.is_available() or str(device) == "cpu":
         _patch_sam3_for_cpu()
 
     logger.info("Building SAM3 model (checkpoint=%s, device=%s) — this can "

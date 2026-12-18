@@ -1139,7 +1139,8 @@ def test_menu_bar_is_grouped(window):
                                  "Export Annotations…", "Export Morphometrics…"]
     assert names["File"][-1] == "Exit"
     assert names["Project"] == ["Annotations Table", "Set Scale…", "Class Colours…"]
-    assert names["Model"] == ["Run Inference…", "Train Custom Model…", "Test Trained Model…"]
+    assert names["Model"] == ["Run Inference…", "Train Custom Model…",
+                              "Evaluate Model (Test Set)…", "Validate Model (Validation Set)…"]
     assert names["View"] == ["Show Masks", "Show Scale Bar", "Full Screen"]
     assert names["Help"][0] == "Tours" and names["Help"][-1] == "About SegmentME"
     for entries in MENUS.values():                   # every callback is found

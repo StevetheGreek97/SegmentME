@@ -234,7 +234,8 @@ def load_sam1_predictor(device, path, prefix=None):
     """The SAM tool's predictor for a SAM 1 file (seconds; no Qt objects, so
     it can run on a worker thread)."""
     import torch
-    device = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
+    from core.device import usable
+    device = torch.device(usable(device))
     if not Path(path).is_file():
         raise FileNotFoundError(f"Your custom SAM model is no longer at {path}. "
                                 "Choose it again in Settings -> Models.")

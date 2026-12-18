@@ -8,6 +8,10 @@ multiprocessing.freeze_support()
 
 import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+# Apple Silicon GPU (MPS): an operation it lacks runs on the CPU instead of
+# failing. Read when torch starts, so set before any torch import (the
+# inference and training workers below included).
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 import sys
 

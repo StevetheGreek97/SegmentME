@@ -325,7 +325,7 @@ class TrainingMonitor(QDialog):
         self.open_btn.setVisible(False)
         buttons.addWidget(self.open_btn)
         # After a finished training: close and score the new model on the test
-        # images (Model → Test Trained Model…); see TrainingRun.
+        # images (Model → Evaluate Model (Test Set)…); see TrainingRun.
         self.test_btn = QPushButton("Test this model")
         self.test_btn.setAutoDefault(False)
         self.test_btn.setToolTip("See how well the new model does on test images it never "

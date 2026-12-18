@@ -22,18 +22,29 @@ What it does:
    project's labels.cache): mask mAP50-95 and mAP50 COCO-style (all masks
    down to a score of 0.001, IoU 0.50…0.95, 101-point interpolation), and
    precision / recall at `conf` -- what the pictures show.
+5. YOLO's own validation as well (yolo_validation), so the window can show
+   exactly what `yolo val` shows: its table (box and mask P, R, mAP50,
+   mAP50-95 per class) and the PR / F1 / P / R curves, as numbers the
+   window draws (YOLO's own PNGs stay in the folder). It runs
+   on links to the same images in a temporary folder, with labels
+   renumbered to the model's classes, so the project's label files and
+   labels.cache are never touched. YOLO's own settings (conf 0.001, NMS IoU
+   0.7), as `yolo val` uses them.
 
 Request keys: model, data, output_dir, split ("test"/"val"), device, and the
-settings the window offers: conf (0.25), iou_match (0.5: overlap that counts
-as found), nms_iou (0.2: overlapping masks of the model merged, as in Run
-Inference) and imgsz (0: the size the model was trained at).
+settings the window offers, by default those of Ultralytics val: conf
+(0.001), iou_match (0.5: overlap that counts as found), nms_iou (0.7:
+overlapping masks of the model merged) and imgsz (0: the size the model was
+trained at); yolo_val
+(True) runs point 5.
 
-Writes <output_dir>/evaluation.json (read by ui/dialogs/evaluation_dialog.py)
-and the pictures in <output_dir>/pictures/.
+Writes <output_dir>/evaluation.json (read by ui/dialogs/evaluation_dialog.py),
+the pictures in <output_dir>/pictures/ and YOLO's plots in <output_dir>/yolo/.
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -41,11 +52,40 @@ from pathlib import Path
 import numpy as np
 
 RESULT_FILE = "evaluation.json"
+# The defaults are those of Ultralytics val (`yolo val`):
 IOU_MATCH = 0.5            # a mask "finds" an object when it overlaps it this much
-DEFAULT_CONF = 0.25        # masks below this score are not counted (YOLO's default)
-NMS_IOU = 0.2              # overlapping masks dropped like Run Inference does
+DEFAULT_CONF = 0.001       # masks below this score are not counted
+NMS_IOU = 0.7              # masks overlapping more than this: the less sure is dropped
 MAX_SIDE = 1024            # matching and pictures at most this big (long side)
 SPLIT_LISTS = {"test": "autosplit_test.txt", "val": "autosplit_val.txt"}
+YOLO_DIR = "yolo"          # YOLO's own validation output, in the output folder
+
+CURVE_POINTS = 201        # YOLO's curves have 1000 points; this many are kept
+# YOLO's curves (metrics.curves_results order: box PR, F1, P, R, then mask).
+CURVES = [("Box", "PR", "Precision-recall"), ("Box", "F1", "F1-confidence"),
+          ("Box", "P", "Precision-confidence"), ("Box", "R", "Recall-confidence"),
+          ("Mask", "PR", "Precision-recall"), ("Mask", "F1", "F1-confidence"),
+          ("Mask", "P", "Precision-confidence"), ("Mask", "R", "Recall-confidence")]
+# What ultralytics gives per row (mean_results / class_result), and the
+# table's columns: the same with F1 = 2PR / (P + R) after each P and R
+# (YOLO's per-class F1, at the confidence where the mean F1 is highest; for
+# "all" the mean over the classes, as YOLO's F1-confidence curve).
+YOLO_VALUES = ["Box P", "Box R", "Box mAP50", "Box mAP50-95",
+               "Mask P", "Mask R", "Mask mAP50", "Mask mAP50-95"]
+YOLO_METRICS = ["Box P", "Box R", "Box F1", "Box mAP50", "Box mAP50-95",
+                "Mask P", "Mask R", "Mask F1", "Mask mAP50", "Mask mAP50-95"]
+
+
+def f1(p, r):
+    """The F1 score of a precision and a recall (0 when both are 0)."""
+    return 2 * p * r / (p + r) if p + r else 0.0
+
+
+def _yolo_row(values):
+    row = dict(zip(YOLO_VALUES, (float(v) for v in values)))
+    for kind in ("Box", "Mask"):
+        row[f"{kind} F1"] = f1(row[f"{kind} P"], row[f"{kind} R"])
+    return row
 
 # Outcome -> BGR colour of its outline in the pictures (the app's palette).
 COLOURS = {"correct": (122, 175, 27), "wrong_class": (52, 104, 235),
@@ -325,6 +365,120 @@ def summarise(records, scored_classes, names, conf):
     return rows, overall
 
 
+def yolo_curves(metrics):
+    """YOLO's curves as numbers, for the window to draw: what its
+    *_curve.png files show (one line per class plus "all classes": the mean
+    for precision-recall with the mAP50, the smoothed mean for the
+    confidence curves with its best value and where)."""
+    from ultralytics.utils.metrics import smooth
+
+    names = dict(metrics.names)
+    classes = [names[int(c)] for c in metrics.ap_class_index]
+    curves = []
+    for (kind, key, title), (px, py, x_label, y_label) in zip(CURVES, metrics.curves_results):
+        px, py = np.asarray(px), np.asarray(py)
+        if py.ndim != 2 or len(py) != len(classes) or not len(px):
+            continue
+        keep = np.linspace(0, len(px) - 1, min(CURVE_POINTS, len(px))).round().astype(int)
+        ap50 = np.asarray((metrics.box if kind == "Box" else metrics.seg).ap50)
+        if key == "PR":
+            mean = py.mean(0)
+            label = f"all classes {ap50.mean():.3f} mAP50"
+            values = [f"{v:.3f}" for v in ap50]
+        else:
+            mean = smooth(py.mean(0), 0.1)
+            label = f"all classes {mean.max():.2f} at {px[mean.argmax()]:.3f}"
+            values = [""] * len(classes)
+        curves.append({
+            "kind": kind, "key": key, "title": title,
+            "x_label": x_label, "y_label": y_label,
+            "x": [round(float(v), 4) for v in px[keep]],
+            "classes": [{"name": n, "value": v, "y": [round(float(y), 4) for y in row[keep]]}
+                        for n, v, row in zip(classes, values, py)],
+            "all": {"label": label, "y": [round(float(y), 4) for y in mean[keep]]},
+        })
+    return curves
+
+
+def _link_or_copy(source, target):
+    """`target` shows `source`: a symbolic link, which writes no image data
+    (a hard link or a copy failed with "Input/output error" on a network
+    drive), else a plain copy (Windows without the right to make links).
+    Returns "link" or "copy"."""
+    try:
+        os.symlink(os.path.abspath(source), target)
+        return "link"
+    except (OSError, NotImplementedError):
+        shutil.copyfile(source, target)          # the data only: no metadata
+        return "copy"
+
+
+def _validate_copy(model, images, mapping, model_names, data_dir, out, imgsz, device):
+    """model.val on links to `images` in `data_dir`, with their labels
+    renumbered to the model's classes (yolo_validation removes data_dir)."""
+    (data_dir / "images").mkdir(parents=True, exist_ok=True)
+    (data_dir / "labels").mkdir(parents=True, exist_ok=True)
+    to_model = {project: model_id for model_id, project in mapping.items()}
+    how = set()
+    for n, image in enumerate(images, start=1):
+        name = f"{n:04d}_{image.name}"
+        try:
+            how.add(_link_or_copy(image, data_dir / "images" / name))
+        except OSError as exc:
+            raise RuntimeError(f"could not reach the test image {image} ({exc.strerror or exc}); "
+                               "is the drive it is on still connected?") from exc
+        lines = []
+        source = label_path(image)
+        if source.is_file():
+            for line in source.read_text(encoding="utf-8").splitlines():
+                parts = line.split()
+                if parts and int(float(parts[0])) in to_model:
+                    lines.append(" ".join([str(to_model[int(float(parts[0]))]), *parts[1:]]))
+        (data_dir / "labels" / name).with_suffix(".txt").write_text(
+            "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    _say(f"  {len(images)} image(s) "
+         + {frozenset({"link"}): "linked", frozenset({"copy"}): "copied"}.get(
+             frozenset(how), "linked or copied") + " for it")
+    data_yaml = data_dir / "data.yaml"
+    data_yaml.write_text(json.dumps({          # JSON is YAML too
+        "path": str(data_dir), "train": "images", "val": "images",
+        "names": {str(k): v for k, v in sorted(model_names.items())}}), encoding="utf-8")
+
+    return model.val(data=str(data_yaml), split="val", imgsz=imgsz, batch=8,
+                     device=device, plots=True, project=str(out), name=YOLO_DIR,
+                     exist_ok=True, workers=0, verbose=True)
+
+
+def yolo_validation(model, images, mapping, model_names, out, imgsz, device):
+    """YOLO's own validation of `images` (see the module docstring, point 5).
+    Returns {"table": rows as `yolo val` prints them, "curves" (yolo_curves),
+    "speed": ms per image} for evaluation.json (its confusion matrix, at
+    confidence 0.001, is left out: the window shows the one at `conf`);
+    YOLO's own pictures of them stay in <out>/yolo/."""
+    # On the local disk, not next to the results: a project on a network
+    # drive may allow no links there, and copying failed on one (EIO).
+    import tempfile
+    data_dir = Path(tempfile.mkdtemp(prefix="segmentme-val-"))
+    try:
+        metrics = _validate_copy(model, images, mapping, model_names, data_dir, out,
+                                 imgsz, device)
+    finally:
+        shutil.rmtree(data_dir, ignore_errors=True)   # the links; the plots stay
+    names = dict(metrics.names)
+    table = [{"class": "all", "images": len(images),
+              "instances": int(metrics.nt_per_class.sum()),
+              **_yolo_row(metrics.mean_results())}]
+    for i, c in enumerate(metrics.ap_class_index):
+        table.append({"class": names[int(c)], "images": int(metrics.nt_per_image[c]),
+                      "instances": int(metrics.nt_per_class[c]),
+                      **_yolo_row(metrics.class_result(i))})
+    if len(table) > 1:                 # "all": the mean of the classes, as YOLO's F1 curve
+        for kind in ("Box", "Mask"):
+            table[0][f"{kind} F1"] = float(np.mean([row[f"{kind} F1"] for row in table[1:]]))
+    return {"table": table, "curves": yolo_curves(metrics),
+            "speed": {k: round(float(v), 1) for k, v in (metrics.speed or {}).items()}}
+
+
 def run(request) -> int:
     """Score the model in `request` (see the module docstring). Exit code:
     0 done, 1 failed with the reason printed."""
@@ -456,6 +610,15 @@ def run(request) -> int:
                           "picture": picture})
 
     classes, overall = summarise(records, scored, names, conf)
+    yolo = None
+    if request.get("yolo_val", True) and per_image:
+        _say("Standard validation (metrics per class, curves)...")
+        try:
+            yolo = yolo_validation(model, [Path(r["image"]) for r in per_image], mapping,
+                                   model_names, out, imgsz, device)
+        except Exception as exc:          # the scores above stand on their own
+            _say(f"Standard validation failed: {exc}")
+            yolo = {"error": str(exc)}
     per_image.sort(key=lambda r: (-(r["missed"] + r["extra"] + r["wrong_class"]), r["correct"]))
     result = {
         "model": str(model_path), "data": str(data_yaml), "split": split,
@@ -467,6 +630,7 @@ def run(request) -> int:
         "confusion": [{"true": t, "said": s, "count": c}
                       for (t, s), c in sorted(confusion.items())],
         "per_image": per_image,
+        "yolo": yolo,
     }
     (out / RESULT_FILE).write_text(json.dumps(result, indent=1), encoding="utf-8")
     objects = sum(r["objects"] for r in per_image)
@@ -486,10 +650,31 @@ def load_result(output_dir):
         return None
 
 
-def output_dir_for(model_path, project_root) -> Path:
-    """Where a model's test results go: next to its training run
-    (<run>/evaluation), else <project>/evaluations/<model name>."""
+def output_dir_for(model_path, project_root, split="test") -> Path:
+    """Where a model's results go: next to its training run, else under
+    <project>/evaluations. Evaluation (test set) and validation (validation
+    set) are kept apart, so one never overwrites the other:
+    <run>/evaluation_<model> and <run>/validation_<model>."""
     model_path = Path(model_path)
+    kind = "evaluation" if split == "test" else "validation"
     if model_path.parent.name == "weights":
-        return model_path.parent.parent / f"evaluation_{model_path.stem}"
-    return Path(project_root) / "evaluations" / model_path.stem
+        return model_path.parent.parent / f"{kind}_{model_path.stem}"
+    stem = model_path.stem if split == "test" else f"{model_path.stem}_validation"
+    return Path(project_root) / "evaluations" / stem
+
+
+def saved_result_for(model_path, project_root, split="test"):
+    """(result, folder) of the last run of `model_path` on `split`, or
+    (None, folder). Before evaluation and validation had their own folders,
+    either could sit in the evaluation folder: it is used for the split it
+    holds."""
+    out = output_dir_for(model_path, project_root, split)
+    result = load_result(out)
+    if result and result.get("split", "test") == split:
+        return result, out
+    if split != "test":
+        old = output_dir_for(model_path, project_root, "test")
+        result = load_result(old)
+        if result and result.get("split") == split:
+            return result, old
+    return None, out

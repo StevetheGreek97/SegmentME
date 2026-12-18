@@ -9,6 +9,7 @@ psutil==7.0.0
 PyYAML==6.0.2
 shapely==2.1.0
 ultralytics==8.4.202  # 8.4: cls_pw (class balance) in training
+plotnine==0.15.9  # ggplot2 for Python: "Export image…" of the Test Trained Model charts
 # Albumentations (extra augmented training images) — albumentations==2.0.8 and
 #   albucore==0.0.24 are installed separately with --no-deps (they ask for
 #   opencv-python-headless, a second copy of cv2, and pull numpy 2); their other

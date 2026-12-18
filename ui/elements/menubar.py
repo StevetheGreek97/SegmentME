@@ -43,7 +43,9 @@ MENUS = {
         ("Run Inference…", "run_inference", "mdi6.play-circle-outline", "Ctrl+R"),
         None,
         ("Train Custom Model…", "popup_training_dialog", "mdi6.school-outline", None),
-        ("Test Trained Model…", "test_trained_model", "mdi6.clipboard-check-outline", None),
+        ("Evaluate Model (Test Set)…", "evaluate_model", "mdi6.clipboard-check-outline", None),
+        ("Validate Model (Validation Set)…", "validate_model", "mdi6.clipboard-search-outline",
+         None),
     ],
     "View": [],          # check boxes, made in _init_view_menu
     "Settings": [

@@ -287,13 +287,18 @@ TRAINING = [
          "computer without a graphics card this can take hours. Leave it running.<br><br>"
          "<b>Stop</b> ends it early. The best model so far is kept."),
     Step("How good is it?",
-         "When training finishes, <b>Test this model</b> (or later <b>Model → Test "
-         "Trained Model…</b>) tries it on annotated test images it never learned from. "
-         "You see how many objects it found, how many of its masks were right, which "
-         "classes get mixed up, and every test image with its mistakes marked; <b>Show in "
-         "SegmentME</b> opens one to look at or fix. <b>Settings</b> there sets the "
-         "confidence (use the one you use in Run Inference) and how strict it is; "
-         "<b>Save as PNG…</b> keeps the results as one picture to share.<br><br>"
+         "When training finishes, <b>Test this model</b> (or later <b>Model → Evaluate "
+         "Model (Test Set)…</b>) tries it on annotated test images it never learned from: "
+         "the score to report. <b>Model → Validate Model (Validation Set)…</b> does the "
+         "same on the validation images, which picked the best epoch, so that score is "
+         "a little optimistic; the window says which set you are looking at. "
+         "On top: precision, recall, F1 and mask mAP. The tabs: <b>Metrics</b> (per "
+         "class, as a table and as bars), <b>Curves</b> (precision-recall and "
+         "confidence, with the best F1 marked), <b>Confusion</b> (which classes get "
+         "mixed up, and the errors per class) and <b>Images</b> (every test image with its errors marked; <b>Show in "
+         "SegmentME</b> opens one to look at or fix). <b>Settings</b> there sets the "
+         "confidence (use the one you use in Run Inference) and the IoU thresholds; "
+         "Right-click a chart or table to export its data (CSV) or a ggplot image of it.<br><br>"
          "The test images come from your "
          "export: give the <b>Test</b> share a few percent when you export.",
          menu("Model")),

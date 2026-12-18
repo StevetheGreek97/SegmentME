@@ -241,3 +241,15 @@ sys.exit(code)
     for attempt in range(3):
         result = _run_session(tmp_path / f"logs{attempt}", body)
         assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_report_names_the_apple_gpu_on_a_mac(monkeypatch):
+    import sys
+    import torch
+    from ui import diagnostics
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(diagnostics.sys, "platform", "darwin")
+    assert sys.modules.get("torch") is torch
+    report = diagnostics.system_report()
+    assert "Apple Silicon GPU (MPS)" in report and "none usable" not in report

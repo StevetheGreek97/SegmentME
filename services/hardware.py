@@ -40,7 +40,7 @@ def why_no_gpu():
     doesn't see the card" is almost always the CPU build or an old driver:
     torch only says so in a warning or in the error of torch.cuda.init()."""
     if platform.system() == "Darwin":
-        return None
+        return why_no_apple_gpu()
     if torch.version.cuda is None:
         return CPU_BUILD_REASON
     with warnings.catch_warnings(record=True) as caught:
@@ -54,6 +54,24 @@ def why_no_gpu():
     for w in caught:                      # e.g. "The NVIDIA driver on your system is too old"
         return f"The graphics card can't be used (CUDA {torch.version.cuda}): {w.message}"
     return f"No NVIDIA graphics card found (CUDA {torch.version.cuda})."
+
+
+def why_no_apple_gpu():
+    """On a Mac: why Apple's GPU (MPS) is not used, in one plain sentence;
+    None when it is."""
+    try:
+        if torch.backends.mps.is_available():
+            return None
+        built = torch.backends.mps.is_built()
+    except Exception as exc:
+        return f"Apple's GPU can't be used: {exc}"
+    if not built:
+        return "This copy of PyTorch was built without Apple GPU (MPS) support."
+    if platform.machine() != "arm64":
+        return ("Apple's GPU needs an Apple Silicon Mac (M1 or newer); this one is "
+                f"{platform.machine()}, or SegmentME runs under Rosetta.")
+    return ("Apple's GPU isn't available: it needs macOS 12.3 or newer, and doesn't "
+            "work inside a virtual machine.")
 
 
 def auto_detect_device(parent=None):

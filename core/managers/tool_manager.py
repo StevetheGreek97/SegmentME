@@ -15,6 +15,7 @@ import time
 import torch
 from PyQt6.QtWidgets import QMessageBox
 from PyQt6.QtCore import QTimer
+from core import device
 from core.tools.manual_mask import ManualMask
 from core.tools import sam_registry, sam3_loader
 from services import model_store
@@ -141,29 +142,37 @@ class ToolManager:
 
     # ------------------------------------------------------------ model tools
     def _start_loading(self, tool, spec):
+        gpu = device.best_device()
         if tool == "sam":
             if spec.family == "sam3":
                 custom = spec.checkpoint if spec.key == sam_registry.CUSTOM_KEY else None
-                load = lambda: sam3_loader.load_sam3_predictor(torch.device("cpu"), custom)  # noqa: E731
+                # sam3 is written for NVIDIA GPUs; on a Mac it runs on the CPU.
+                gpu = gpu if gpu == "cuda" else "cpu"
+                load = lambda d: sam3_loader.load_sam3_predictor(torch.device(d), custom)  # noqa: E731
             elif spec.family == "sam1":
                 # An original SAM / MobileSAM the user brought (only ever custom);
                 # its predictor has SAM2's interface, so SamMasker2 runs it.
-                def load():
+                def load(d):
                     from core.tools.sam1_loader import load_sam1_predictor
-                    return load_sam1_predictor("cpu", spec.checkpoint,
+                    return load_sam1_predictor(d, spec.checkpoint,
                                                sam_registry.custom_prefix(spec))
             else:
-                load = lambda: load_predictor("cpu", spec)  # noqa: E731
+                load = lambda d: load_predictor(d, spec)  # noqa: E731
             name = spec.label
         else:
-            def load():
+            def load(d):
                 # Imported here: the DEXTR package is installed separately
                 # (build.py); without it only this tool is unavailable.
                 from core.tools.dextr_mask import load_dextr_model
-                return load_dextr_model("cpu")
+                return load_dextr_model(d)
             name = "DEXTR"
-        logger.info("Loading the %s model for tool %s on a worker thread", name, tool)
-        self._loading = _Loading(tool, spec, load)
+
+        def load_on_best_device():
+            model, used = device.load_with_fallback(load, gpu, name)
+            logger.info("%s runs on %s", name, used)
+            return model
+        logger.info("Loading the %s model for tool %s on %s", name, tool, gpu)
+        self._loading = _Loading(tool, spec, load_on_best_device)
         self._show(f"Loading {name}… (the window stays usable; the tool starts when it is ready)", 0)
         self._timer.start()
         return True
@@ -235,4 +244,6 @@ class ToolManager:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif device.best_device() == "mps":
+            torch.mps.empty_cache()
         logger.info("SAM model offloaded from memory")

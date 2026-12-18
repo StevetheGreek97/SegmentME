@@ -140,6 +140,15 @@ for package in ("albumentations", "albucore"):
         hiddenimports += collect_submodules(package)
         datas += collect_data_files(package)
 
+# plotnine (ggplot2 for Python: "Export image…" of the Test Trained Model
+# charts, ui/dialogs/plot_export.py) is imported lazily, and it and mizani
+# load their geoms / scales / themes by name; take all of them, and their
+# small data files (no example datasets needed, but they are tiny).
+for package in ("plotnine", "mizani"):
+    if _installed(package):
+        hiddenimports += collect_submodules(package)
+        datas += collect_data_files(package)
+
 # CUDA torch on Linux loads the CUDA runtime from separate nvidia-* wheels
 # (on Windows the DLLs sit inside torch/lib and the torch hook collects them).
 if FLAVOR == "cuda" and sys.platform.startswith("linux"):

@@ -1,17 +1,31 @@
-"""Model -> Test Trained Model…: how good is a model, on images it never saw?
+"""Model -> Evaluate Model (Test Set)… and Validate Model (Validation Set)…
 
-Pick a trained model (this project's trainings, or browse), press Test: the
-model is scored in the helper process (core.trainer.evaluate) on the
-annotated test images, then the window shows
+One window, two kinds of run, kept apart everywhere (MODES):
 
-* four tiles: objects found, masks that were right, mask score (mAP50-95), mAP50;
-* per class, the images worst first with a picture of what was right and
-  wrong ("Show in SegmentME" jumps there), and which classes are mixed up
-  (a painted grid, ui/dialogs/evaluation_report.py);
-* Settings: confidence, overlap to count as found, merging, image size;
-* Save as PNG…: the results as one page (evaluation_report.save_report).
+* evaluation: the held-out test set, never seen in training: the score to
+  report;
+* validation: the validation set, which picked the best epoch during
+  training, so its score is a little optimistic.
 
-Results are saved next to the training run (evaluation_<model>/), and shown
+The chosen set sets the window's title, badge, button and wording, and each
+has its own result folder (evaluate.output_dir_for). Pick a trained model
+(this project's trainings, or browse), press Evaluate / Validate: the model is
+scored in the helper process (core.trainer.evaluate) on the annotated images
+of that set, then the window shows
+
+* one line on what was tested and how, and the summary metrics (precision,
+  recall, F1, mask mAP50 and mAP50-95);
+* tabs: "Metrics" (per class at the chosen thresholds, and the standard
+  validation's box and mask table), "Curves" (the standard validation's
+  curves, ui/dialogs/yolo_charts.py), "Confusion" (one matrix, at the chosen
+  thresholds: ui/dialogs/evaluation_report.MixupChart), "Images" (worst
+  first, with a picture of the TP / FP / FN; "Show in SegmentME" jumps
+  there) and "Log";
+* Settings: confidence, IoU match, NMS IoU and image size, in one row (the
+  explanations are tooltips);
+
+Results are saved next to the training run (evaluation_<model>/ or
+validation_<model>/), and shown
 again when the same model is picked later. Non-modal: the main window stays
 usable, e.g. to fix a mask the test pointed out.
 """
@@ -22,17 +36,20 @@ from pathlib import Path
 from PyQt6.QtCore import QSettings, QSize, QThread, Qt, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
-    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSpinBox, QSizePolicy, QSplitter, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from core.trainer import evaluate
 from core.trainer.worker import EvaluationWorker
-from ui.dialogs.evaluation_report import MixupChart, save_report
+from ui.dialogs.evaluation_report import MixupChart
+from ui.dialogs.eval_charts import ErrorBreakdown, MetricBars, class_counts
+from ui.dialogs.yolo_charts import CurveGrid
 from services import model_store
 from services.logger import get_logger
-from ui.dialogs.training_monitor import STYLE as MONITOR_STYLE, _Stat, _tint
+from ui.dialogs.training_monitor import STYLE as MONITOR_STYLE, _tint
 
 logger = get_logger(__name__)
 
@@ -48,41 +65,162 @@ QLabel#problem { color: #e5484d; font-weight: 600; background: rgba(229, 72, 77,
                  border-radius: 10px; padding: 8px 12px; }
 QFrame#pictureCard { border: none; border-radius: 12px; background: palette(base); }
 QFrame#pictureCard QLabel { background: transparent; }
+QToolButton#segment { border: none; padding: 4px 14px; background: palette(alternate-base); }
+QToolButton#segment[pos="first"] { border-top-left-radius: 8px; border-bottom-left-radius: 8px; }
+QToolButton#segment[pos="last"] { border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
+QToolButton#segment:checked { background: palette(highlight); color: palette(highlighted-text); }
 QLabel#legendChip { border-radius: 9px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+QLabel#meta { font-size: 11px; }
+QFrame#metrics { border: none; border-radius: 12px; background: palette(alternate-base); }
+QFrame#metrics QLabel { background: transparent; }
+QLabel#metricCaption { font-size: 11px; font-weight: 600; }
+QLabel#metricValue { font-size: 22px; font-weight: 700; }
+QLabel#metricDetail { font-size: 11px; }
+QLabel#settingLabel { font-size: 12px; }
+QLabel#splitBadge { border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 700; }
+QLabel#splitNote { font-size: 11px; font-weight: 600; border-radius: 8px; padding: 5px 10px; }
 """
 
 GOOD, OK, BAD, WARN = "#1baf7a", "#eda100", "#e5484d", "#eb6834"
 
-# The test settings: (key, label, default, minimum, maximum, step, help).
+# Evaluation (test set) and validation (validation set): the words and the
+# colour of each, so the two are never mistaken for each other.
+MODES = {
+    "test": {"title": "Model evaluation", "window": "Model Evaluation: Test Set",
+             "set": "Test set", "badge": "TEST SET", "verb": "Evaluate",
+             "doing": "Evaluating", "done": "Not evaluated yet", "colour": "#3d9df3",
+             "tip": "Held-out test images, never used in training: the score to report."},
+    "val": {"title": "Model validation", "window": "Model Validation: Validation Set",
+            "set": "Validation set", "badge": "VALIDATION SET", "verb": "Validate",
+            "doing": "Validating", "done": "Not validated yet", "colour": WARN,
+            "tip": "Validation images: they chose the best epoch during training, so "
+                   "this score is a little optimistic. Report the test set."},
+}
+VAL_NOTE = ("Validation set: these images chose the best epoch during training, so the "
+            "scores are a little optimistic.")
+
+
+def mode(split) -> dict:
+    """The words of `split` ("test" or "val")."""
+    return MODES["test" if split == "test" else "val"]
+
+# The test settings: (key, label, default, minimum, maximum, step, tooltip).
 SETTINGS = (
-    ("conf", "Confidence", evaluate.DEFAULT_CONF, 0.01, 0.99, 0.05,
-     "Masks the model is less sure of than this are not counted. Higher: fewer extra "
-     "masks, more missed objects. Use the confidence you use in Run Inference."),
-    ("iou_match", "Overlap to count as found", evaluate.IOU_MATCH, 0.1, 0.95, 0.05,
-     "How much a mask must overlap the annotated object to count as finding it "
-     "(0.5 = half, the usual choice). Higher asks for tighter outlines."),
-    ("nms_iou", "Merge overlapping masks above", evaluate.NMS_IOU, 0.05, 0.95, 0.05,
-     "Two masks of the model overlapping more than this are one object: the less "
-     "sure one is dropped, as in Run Inference. Lower merges more."),
+    ("conf", "Confidence", evaluate.DEFAULT_CONF, 0.001, 0.99, 0.05,
+     "Minimum confidence of a prediction to be counted. Use the confidence you use "
+     "in Run Inference."),
+    ("iou_match", "IoU match", evaluate.IOU_MATCH, 0.1, 0.95, 0.05,
+     "Minimum mask IoU with an annotated object for a true positive (0.50 is usual)."),
+    ("nms_iou", "NMS IoU", evaluate.NMS_IOU, 0.05, 0.95, 0.05,
+     "Masks overlapping more than this are merged (non-maximum suppression), as in "
+     "Run Inference."),
     ("imgsz", "Image size", 0, 0, 4096, 32,
-     "The size the images are shrunk to for the model. “As trained” (the lowest "
-     "value) uses the size it learned at, usually best. Larger finds smaller objects "
-     "but is slower."),
+     "Inference image size in pixels. “As trained” uses the training size."),
 )
-SETTINGS_GROUP = "evaluation"
+# The defaults are Ultralytics val's (0.001 / 0.50 / 0.70); the group's name
+# changed with them, so values kept from the older defaults are not reused.
+SETTINGS_GROUP = "evaluation_val"
 SETTINGS_ORG = "SegmentME"
 
-LEGEND = (("found", "#1baf7a"), ("wrong class", "#eb6834"),
-          ("extra", "#e5484d"), ("missed (shaded)", "#eda100"))
+LEGEND = (("TP", "#1baf7a"), ("wrong class", "#eb6834"),
+          ("FP", "#e5484d"), ("FN (shaded)", "#eda100"))
 
-TILE_LOOK = {"Objects found": ("mdi6.magnify-scan", "#1baf7a"),
-             "Masks that were right": ("mdi6.check-decagram-outline", "#2a78d6"),
-             "Mask score (mAP50-95)": ("mdi6.trophy-outline", "#a07cff"),
-             "mAP50": ("mdi6.target", "#eb6834")}
+# The Metrics table: headers, their tooltips, the column of notes.
+CLASS_HEADS = ["Class", "Images", "Instances", "TP", "FP", "FN", "Precision", "Recall",
+               "F1", "Mask mAP50", "Mask mAP50-95", "Note"]
+NOTE = len(CLASS_HEADS) - 1
+CLASS_TIPS = {1: "Images with this class annotated", 2: "Annotated objects",
+              3: "True positives: found with the right class",
+              4: "False positives: predictions of this class that are not right",
+              5: "False negatives: annotated, not found with the right class"}
+
+# The summary row: caption -> tooltip.
+METRICS = {"Precision": "True positives / all predictions, at the chosen confidence.",
+           "Recall": "True positives / all annotated objects, at the chosen confidence.",
+           "F1": "Harmonic mean of precision and recall.",
+           "Mask mAP50": "Mean average precision of the masks at IoU 0.50.",
+           "Mask mAP50-95": "Mean average precision of the masks over IoU 0.50 to 0.95."}
 
 
-def _percent(value):
-    return "–" if value is None else f"{100 * value:.0f}%"
+def summary(result) -> dict:
+    """{caption: (value, detail)} of the summary row (also used by the report)."""
+    overall, counts = result["overall"], result["counts"]
+    objects = sum(r["objects"] for r in result["per_image"])
+    said = counts["correct"] + counts["wrong_class"] + counts["extra"]
+    p, r = overall["precision"], overall["recall"]
+    f1 = evaluate.f1(p, r) if p is not None and r is not None else None
+    return {"Precision": (_score(p), f"{counts['correct']} TP / {said} predictions"),
+            "Recall": (_score(r), f"{counts['correct']} TP / {objects} annotated"),
+            "F1": (_score(f1), f"confidence ≥ {result['conf']:g}"),
+            "Mask mAP50": (_score(overall["map50"]), "IoU 0.50"),
+            "Mask mAP50-95": (_score(overall["map"]), "IoU 0.50–0.95")}
+
+
+def meta_line(result) -> str:
+    """One line on what was tested and how (also used by the report)."""
+    split = mode(result["split"])["set"].lower()
+    skipped = f", {result['skipped']} unannotated left out" if result["skipped"] else ""
+    return "  ·  ".join((
+        Path(result["model"]).name, f"{split}, {result['images']} images{skipped}",
+        f"confidence ≥ {result['conf']:g}", f"IoU match ≥ {result['iou_match']:.2f}",
+        f"NMS IoU {result.get('nms_iou', evaluate.NMS_IOU):.2f}",
+        f"image size {result.get('imgsz', '?')}", f"tested {result['when']}"))
+
+
+class MetricStrip(QFrame):
+    """The summary metrics side by side in one card, divided by thin lines."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, objectName="metrics")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(6, 10, 6, 10)
+        row.setSpacing(0)
+        self.cells = {}
+        for n, (caption, tip) in enumerate(METRICS.items()):
+            if n:
+                line = QFrame()
+                line.setFrameShape(QFrame.Shape.VLine)
+                line.setFixedWidth(1)
+                line.setStyleSheet("background: palette(mid); border: none;")
+                row.addWidget(line)
+            cell = QWidget()
+            cell.setToolTip(tip)
+            box = QVBoxLayout(cell)
+            box.setContentsMargins(16, 0, 16, 0)
+            box.setSpacing(1)
+            cap = QLabel(caption.upper(), objectName="metricCaption")
+            cap.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+            cell.value = QLabel("–", objectName="metricValue")
+            cell.detail = QLabel("", objectName="metricDetail")
+            cell.detail.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+            for w in (cap, cell.value, cell.detail):
+                box.addWidget(w)
+            row.addWidget(cell, 1)
+            self.cells[caption] = cell
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def set_result(self, result):
+        for caption, (value, detail) in summary(result).items():
+            self.cells[caption].value.setText(value)
+            self.cells[caption].detail.setText(detail)
+
+
+def _tab_style(widget) -> str:
+    """Flat tabs with an underline under the open one."""
+    pal = widget.palette()
+    muted = pal.color(QPalette.ColorRole.PlaceholderText).name()
+    text = pal.color(QPalette.ColorRole.WindowText)
+    accent = pal.color(QPalette.ColorRole.Highlight).name()
+    return f"""
+QTabWidget::pane {{ border: none; border-top: 1px solid {_tint(text, 0.12)}; top: -1px; }}
+QTabBar {{ qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; border: none; border-radius: 0;
+               border-bottom: 2px solid transparent; padding: 7px 14px; margin-right: 6px;
+               color: {muted}; }}
+QTabBar::tab:selected {{ color: {text.name()}; border-bottom: 2px solid {accent};
+                        font-weight: 600; background: transparent; }}
+QTabBar::tab:hover:!selected {{ color: {text.name()}; background: transparent; }}
+"""
 
 
 def _score(value):
@@ -102,16 +240,6 @@ def _icon(name, colour, size=18):
         return qta.icon(name, color=colour).pixmap(size, size)
     except Exception:                     # an icon is a nicety, never a failure
         return QPixmap()
-
-
-def _badge(name, colour, box=44, size=24):
-    """A rounded, tinted square with an icon (as the tiles have)."""
-    badge = QLabel(objectName="badge")
-    badge.setFixedSize(box, box)
-    badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    badge.setStyleSheet(f"background: {_tint(colour, 0.16)};")
-    badge.setPixmap(_icon(name, colour, size))
-    return badge
 
 
 class _Picture(QLabel):
@@ -139,15 +267,23 @@ class _Picture(QLabel):
                                            Qt.TransformationMode.SmoothTransformation))
 
 
-def _table(headers):
-    table = QTableWidget(0, len(headers))
-    table.setHorizontalHeaderLabels(headers)
+def _table(headers, stretch=0):
+    """A read-only table. `stretch`: the column that takes the free width
+    (None: an empty last column does, so the numbers stay close to the names)."""
+    table = QTableWidget(0, len(headers) + (stretch is None))
+    table.setHorizontalHeaderLabels(list(headers) + ([""] if stretch is None else []))
     table.verticalHeader().setVisible(False)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-    table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(table.columnCount() - 1 if stretch is None else stretch,
+                                QHeaderView.ResizeMode.Stretch)
+    header.setMinimumSectionSize(64)
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    table.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignLeft
+                                                   | Qt.AlignmentFlag.AlignVCenter)
     table.setShowGrid(False)
     table.setAlternatingRowColors(True)
     table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -170,10 +306,13 @@ def _item(value, align_right=True, colour=None, bold=False):
 
 
 class EvaluationDialog(QDialog):
-    def __init__(self, main_window, model_path=None):
+    def __init__(self, main_window, model_path=None, split=None):
+        """`split`: "test" (evaluation) or "val" (validation); None picks the
+        test set, or the validation set when there are no test images."""
         super().__init__(main_window)
         self.main = main_window
-        self.setWindowTitle("Test Trained Model")
+        self.setWindowTitle(MODES["test"]["window"])
+        wanted_split = split            # (`split` names a splitter further down)
         self.setStyleSheet(STYLE)
         self.setMinimumSize(820, 600)
         self.resize(1100, 800)
@@ -191,27 +330,17 @@ class EvaluationDialog(QDialog):
         # --- what to test
         setup = QFrame(objectName="card")
         box = QVBoxLayout(setup)
-        box.setContentsMargins(18, 16, 18, 16)
-        box.setSpacing(12)
-        head = QHBoxLayout()
-        head.setSpacing(14)
-        head.addWidget(_badge("mdi6.clipboard-check-outline", "#a07cff"), 0,
-                       Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        title = QLabel("Model evaluation", objectName="title")
-        intro = QLabel("Instance segmentation metrics on held-out annotated images (the test "
-                       "split of your export): recall, precision, mask mAP50 and mAP50-95.")
-        intro.setWordWrap(True)
-        intro.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        words.addWidget(title)
-        words.addWidget(intro)
-        head.addLayout(words, 1)
-        box.addLayout(head)
+        box.setContentsMargins(16, 12, 16, 12)
+        box.setSpacing(10)
         row = QHBoxLayout()
         row.setSpacing(8)
+        self.title_label = QLabel(MODES["test"]["title"], objectName="title")
+        row.addWidget(self.title_label)
+        self.split_badge = QLabel("", objectName="splitBadge")
+        row.addWidget(self.split_badge)
+        row.addSpacing(14)
         self.model_box = QComboBox()
-        self.model_box.setMinimumContentsLength(30)
+        self.model_box.setMinimumContentsLength(24)
         self.split_box = QComboBox()
         self.test_button = QPushButton("  Test")
         self.test_button.setDefault(True)
@@ -222,15 +351,16 @@ class EvaluationDialog(QDialog):
         except Exception:
             pass
         self.test_button.clicked.connect(self.start)
-        row.addWidget(QLabel("Model:"))
+        row.addWidget(QLabel("Model"))
         row.addWidget(self.model_box, 1)
-        row.addWidget(QLabel("Images:"))
+        row.addSpacing(6)
+        row.addWidget(QLabel("Set"))
         row.addWidget(self.split_box)
         self.settings_toggle = QToolButton()
         self.settings_toggle.setText(" Settings")
         self.settings_toggle.setCheckable(True)
         self.settings_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.settings_toggle.setToolTip("Confidence, overlap and image size of the test")
+        self.settings_toggle.setToolTip("Confidence, IoU thresholds and image size of the test")
         try:
             import qtawesome as qta
             self.settings_toggle.setIcon(qta.icon("mdi6.tune-variant",
@@ -256,7 +386,7 @@ class EvaluationDialog(QDialog):
         run_box = QVBoxLayout(self.running_card)
         run_box.setContentsMargins(18, 14, 18, 14)
         run_box.setSpacing(8)
-        self.running_title = QLabel("Testing…", objectName="chartTitle")
+        self.running_title = QLabel("", objectName="chartTitle")
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
@@ -283,10 +413,9 @@ class EvaluationDialog(QDialog):
         big = QLabel()
         big.setAlignment(Qt.AlignmentFlag.AlignCenter)
         big.setPixmap(_icon("mdi6.chart-box-outline", "#8a8f98", 56))
-        empty_title = QLabel("Not tested yet", objectName="emptyTitle")
+        self.empty_title = empty_title = QLabel("", objectName="emptyTitle")
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_text = QLabel("Choose a model and press <b>Test</b>. It takes from seconds to "
-                            "a few minutes, and the results are kept for next time.")
+        self.empty_text = empty_text = QLabel("")
         empty_text.setWordWrap(True)
         empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_text.setForegroundRole(QPalette.ColorRole.PlaceholderText)
@@ -299,30 +428,32 @@ class EvaluationDialog(QDialog):
         self.results = QWidget()
         rbox = QVBoxLayout(self.results)
         rbox.setContentsMargins(0, 0, 0, 0)
-        rbox.setSpacing(10)
-        tiles = QHBoxLayout()
-        tiles.setSpacing(10)
-        self.tiles = {}
-        for caption in TILE_LOOK:
-            tile = _Stat(caption)
-            icon_name, colour = TILE_LOOK[caption]
-            try:
-                import qtawesome as qta
-                icon = tile.findChild(QLabel, "statIcon")
-                icon.setPixmap(qta.icon(icon_name, color=colour).pixmap(22, 22))
-                icon.setStyleSheet(f"background: {_tint(colour, 0.16)};")
-            except Exception:
-                pass
-            self.tiles[caption] = tile
-            tiles.addWidget(tile, 1)
-        rbox.addLayout(tiles)
-        self.about = QLabel("")
+        rbox.setSpacing(8)
+        self.about = QLabel("", objectName="meta")
         self.about.setWordWrap(True)
         self.about.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         rbox.addWidget(self.about)
+        self.split_note = QLabel(VAL_NOTE, objectName="splitNote")
+        self.split_note.setWordWrap(True)
+        self.split_note.setStyleSheet(f"color: {WARN}; background: {_tint(WARN, 0.12)};")
+        self.split_note.setVisible(False)
+        rbox.addWidget(self.split_note)
+        self.metrics = MetricStrip()
+        self.tiles = self.metrics.cells
+        rbox.addWidget(self.metrics)
 
         self.tabs = QTabWidget()
-        self.images = _table(["Image", "Objects", "Found", "Missed", "Extra", "Wrong class"])
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.setStyleSheet(_tab_style(self))
+        self.images = _table(["Image", "Instances", "TP", "FN", "FP", "Wrong class"])
+        for c, tip in enumerate(("Sorted by the number of errors, worst first",
+                                 "Annotated objects", "True positives: found, right class",
+                                 "False negatives: annotated but not found",
+                                 "False positives: predicted where nothing was annotated",
+                                 "Found, but given the wrong class")):
+            self.images.horizontalHeaderItem(c).setToolTip(tip)
         self.images.currentCellChanged.connect(lambda r, *_: self._show_picture(r))
         self.images.cellDoubleClicked.connect(lambda r, _c: self.show_in_app(r))
         self.picture = _Picture()
@@ -364,39 +495,29 @@ class EvaluationDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.images.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.images.setWordWrap(False)
-        self.classes = _table(["Class", "Objects", "Found", "Masks right", "mAP50",
-                               "mAP50-95", "Note"])
+        self.classes = _table(CLASS_HEADS, stretch=NOTE)
+        for c, tip in CLASS_TIPS.items():
+            self.classes.horizontalHeaderItem(c).setToolTip(tip)
+        self.classes.horizontalHeaderItem(NOTE).setTextAlignment(Qt.AlignmentFlag.AlignLeft
+                                                              | Qt.AlignmentFlag.AlignVCenter)
+        self.classes.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.mixups = MixupChart()
-        mix_page = QWidget()
-        mix_row = QHBoxLayout(mix_page)
-        mix_row.setContentsMargins(0, 6, 0, 0)
-        mix_row.setSpacing(12)
-        chart_card = QFrame(objectName="card")
-        chart_box = QVBoxLayout(chart_card)
-        chart_box.setContentsMargins(16, 12, 16, 12)
-        mix_hint = QLabel("Each row is what objects were annotated as, each column what the "
-                          "model said; the % is of the row. <span style='color:#1baf7a'>"
-                          "■</span> right &nbsp; <span style='color:#e5484d'>■</span> mixed up "
-                          "or extra &nbsp; <span style='color:#eda100'>■</span> missed. "
-                          "Point at a cell for what it means.")
-        mix_hint.setTextFormat(Qt.TextFormat.RichText)
-        mix_hint.setWordWrap(True)
-        mix_hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        chart_box.addWidget(mix_hint)
-        chart_box.addWidget(self.mixups, 1)
-        mix_row.addWidget(chart_card, 1)
-        self.mix_page = mix_page
-        for page, text, icon in ((split, "Images (worst first)", "mdi6.image-multiple-outline"),
-                                 (self.classes, "Per class", "mdi6.shape-outline"),
-                                 (mix_page, "Mix-ups", "mdi6.swap-horizontal"),
-                                 (self.log_view, "Log", "mdi6.text-box-outline")):
+        from ui.dialogs import plot_export
+        for table, name, title in ((self.classes, "metrics_per_class_table", "Metrics per class"),
+                                   (self.images, "images_table", "Images")):
+            plot_export.attach(table, name,
+                               lambda t=table: plot_export.table_frame(t),
+                               lambda t=table, ti=title: plot_export.table_figure(t, ti))
+        self._build_result_pages()
+        self.images_page = split
+        for page, text, tip in (
+                (self.metrics_page, "Metrics", "Precision, recall, F1 and mAP per class"),
+                (self.curves_page, "Curves", "Precision-recall and confidence curves"),
+                (self.confusion_page, "Confusion", "Which classes are mistaken for which"),
+                (split, "Images", "Every image, the one with the most errors first"),
+                (self.log_view, "Log", "What the test printed")):
             self.tabs.addTab(page, text)
-            try:
-                import qtawesome as qta
-                self.tabs.setTabIcon(self.tabs.count() - 1, qta.icon(
-                    icon, color=self.palette().windowText().color()))
-            except Exception:
-                pass
+            self.tabs.setTabToolTip(self.tabs.count() - 1, tip)
         rbox.addWidget(self.tabs, 1)
         layout.addWidget(self.results, 1)
         self.results.setVisible(False)
@@ -413,19 +534,6 @@ class EvaluationDialog(QDialog):
         self.folder_button.clicked.connect(self.open_folder)
         self.folder_button.setEnabled(False)
         buttons.addWidget(self.folder_button)
-        self.png_button = QPushButton("Save as PNG…")
-        self.png_button.setToolTip("Save the results as one picture (scores, classes, "
-                                   "mix-ups and the worst images) to share or print")
-        try:
-            import qtawesome as qta
-            self.png_button.setIcon(qta.icon("mdi6.image-outline",
-                                             color=self.palette().buttonText().color()))
-        except Exception:
-            pass
-        self.png_button.setAutoDefault(False)
-        self.png_button.clicked.connect(self.save_png)
-        self.png_button.setEnabled(False)
-        buttons.addWidget(self.png_button)
         buttons.addStretch(1)
         self.close_button = QPushButton("Close")
         self.close_button.setAutoDefault(False)
@@ -434,32 +542,147 @@ class EvaluationDialog(QDialog):
         layout.addLayout(buttons)
 
         self._fill_models(model_path)
-        self._fill_splits()
+        self._fill_splits(wanted_split)
+        self._apply_mode()
         self.model_box.activated.connect(self._model_activated)
         self.model_box.currentIndexChanged.connect(lambda _i: self._load_saved())
+        self.split_box.currentIndexChanged.connect(lambda _i: self._split_changed())
         self._check_export()
         self._load_saved()
 
     # ------------------------------------------------------------- setup
+    @staticmethod
+    def _section(title, note=None):
+        """A bold section title over a small grey note."""
+        box = QVBoxLayout()
+        box.setSpacing(2)
+        box.addWidget(QLabel(title, objectName="chartTitle"))
+        if note is not None:
+            box.addWidget(note)
+        return box
+
+    @staticmethod
+    def _chart_card(*widgets):
+        card = QFrame(objectName="pictureCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(14, 10, 14, 10)
+        box.setSpacing(6)
+        for widget in widgets:
+            box.addWidget(widget, 1 if isinstance(widget, (MixupChart, CurveGrid, MetricBars,
+                                                            ErrorBreakdown)) else 0)
+        return card
+
+    def _build_result_pages(self):
+        """The Metrics, Curves and Confusion tabs. The standard validation
+        (core/trainer/evaluate.yolo_validation) fills the second table, the
+        curves."""
+        def note():
+            label = QLabel("", objectName="meta")
+            label.setWordWrap(True)
+            label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+            return label
+
+        # --- Metrics: one table at the chosen thresholds, and its bars
+        self.classes_note = note()
+        self.metric_bars = MetricBars()
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(0, 12, 0, 0)
+        box.setSpacing(8)
+        box.addLayout(self._section("Metrics per class", self.classes_note))
+        box.addWidget(self.classes)
+        box.addSpacing(4)
+        box.addWidget(self._chart_card(self.metric_bars), 1)
+        self.metrics_page = self.classes_page = page
+
+        # --- Curves (or why there are none)
+        self.yolo_curves = CurveGrid()
+        self.yolo_missing = QLabel("")
+        self.yolo_missing.setWordWrap(True)
+        self.yolo_missing.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.yolo_missing.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        self.yolo_note = note()
+        scroll = QScrollArea()
+        scroll.setWidget(self._chart_card(self.yolo_curves, self.yolo_note))
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.yolo_stack = QStackedWidget()
+        self.yolo_stack.addWidget(scroll)
+        self.yolo_stack.addWidget(self.yolo_missing)
+        self.yolo_stack.setContentsMargins(0, 8, 0, 0)
+        self.curves_page = self.yolo_page = QWidget()
+        wrap = QVBoxLayout(self.curves_page)
+        wrap.setContentsMargins(0, 10, 0, 0)
+        wrap.addWidget(self.yolo_stack)
+
+        # --- Confusion: at the chosen thresholds (as the summary and Metrics), so
+        # one matrix; the standard validation's one (all predictions down to
+        # confidence 0.001) would disagree with it and is not shown.
+        self.confusion_note = note()
+        mix_hint = QLabel("Rows: annotated class · columns: predicted class · % of the row "
+                          "&nbsp;&nbsp;<span style='color:#1baf7a'>■</span> correct &nbsp;"
+                          "<span style='color:#e5484d'>■</span> confused or FP &nbsp;"
+                          "<span style='color:#eda100'>■</span> FN")
+        mix_hint.setToolTip("Point at a cell for what it means.")
+        mix_hint.setTextFormat(Qt.TextFormat.RichText)
+        mix_hint.setWordWrap(True)
+        mix_hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        self.confusion_page = QWidget()
+        row = QVBoxLayout(self.confusion_page)
+        row.setContentsMargins(0, 12, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(self.confusion_note)
+        self.breakdown = ErrorBreakdown()
+        charts = QHBoxLayout()
+        charts.setSpacing(10)
+        mix_title = QLabel("<b>Confusion matrix</b>")
+        charts.addWidget(self._chart_card(mix_title, mix_hint, self.mixups), 3)
+        charts.addWidget(self._chart_card(QLabel("<b>Errors per class</b>"), self.breakdown), 2)
+        row.addLayout(charts, 1)
+        self.mix_page = self.confusion_page
+
+    def _fill_yolo(self, result):
+        yolo = result.get("yolo") or {}
+        if not yolo.get("table") or "curves" not in yolo:
+            self.yolo_missing.setText(
+                f"The curves could not be computed: {yolo['error']}" if yolo.get("error") else
+                f"No curves for this run yet: press {mode(result.get('split'))['verb']} to "
+                "compute them (precision-recall and confidence curves).")
+            self.yolo_stack.setCurrentIndex(1)
+            self.yolo_curves.set_curves([])
+            return
+        self.yolo_stack.setCurrentIndex(0)
+        speed = yolo.get("speed") or {}
+        self.yolo_note.setText("  ·  ".join(
+            ["Ultralytics val on the same images: all predictions (confidence ≥ 0.001)",
+             "NMS IoU 0.70"]
+            + ([f"{speed.get('preprocess', 0):.1f} ms preprocess, "
+                f"{speed.get('inference', 0):.1f} ms inference, "
+                f"{speed.get('postprocess', 0):.1f} ms postprocess per image"]
+               if speed else [])))
+        self.yolo_note.setToolTip("A curve runs over every confidence; the dashed line is "
+                                  "the confidence you chose.")
+        self.yolo_curves.set_curves(yolo.get("curves"), conf=result.get("conf"))
+
     def _build_settings(self):
         """The hidden panel with the test settings (remembered between uses)."""
         self.settings_panel = QWidget()
-        grid = QGridLayout(self.settings_panel)
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
+        grid = QHBoxLayout(self.settings_panel)
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setSpacing(6)
         stored = QSettings(SETTINGS_ORG, SETTINGS_ORG)
         self.setting_boxes = {}
-        for r, (key, label, default, low, high, step, help_text) in enumerate(SETTINGS):
+        for key, label, default, low, high, step, help_text in SETTINGS:
             if isinstance(default, float):
                 spin = QDoubleSpinBox()
-                spin.setDecimals(2)
+                spin.setDecimals(3 if key == "conf" else 2)     # conf goes down to 0.001
             else:
                 spin = QSpinBox()
                 spin.setSpecialValueText("As trained")
             spin.setRange(low, high)
             spin.setSingleStep(step)
-            spin.setMinimumWidth(110)
+            spin.setMinimumWidth(96)
             try:
                 value = type(default)(stored.value(f"{SETTINGS_GROUP}/{key}", default))
             except (TypeError, ValueError):
@@ -467,29 +690,20 @@ class EvaluationDialog(QDialog):
             spin.setValue(value)
             spin.setToolTip(help_text)
             spin.valueChanged.connect(lambda v, k=key: self._remember(k, v))
-            note = QLabel(help_text)
-            note.setWordWrap(True)
-            note.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-            grid.addWidget(QLabel(label + ":"), r, 0)
-            grid.addWidget(spin, r, 1)
-            grid.addWidget(note, r, 2)
+            name = QLabel(label, objectName="settingLabel")
+            name.setToolTip(help_text)
+            name.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+            grid.addWidget(name)
+            grid.addWidget(spin)
+            grid.addSpacing(16)
             self.setting_boxes[key] = spin
-        reset = QPushButton("Defaults")
-        reset.setAutoDefault(False)
-        reset.clicked.connect(self.reset_settings)
-        grid.addWidget(reset, len(SETTINGS), 1)
-        grid.setColumnStretch(2, 1)
+        grid.addStretch(1)
         self.settings_panel.setVisible(False)
         return self.settings_panel
 
     @staticmethod
     def _remember(key, value):
         QSettings(SETTINGS_ORG, SETTINGS_ORG).setValue(f"{SETTINGS_GROUP}/{key}", value)
-
-    def reset_settings(self):
-        for key, _label, default, *_rest in SETTINGS:
-            self.setting_boxes[key].setValue(default)
-        logger.info("Test Trained Model: settings back to the defaults")
 
     def settings(self) -> dict:
         """The test settings as request keys (imgsz 0: as trained)."""
@@ -513,20 +727,48 @@ class EvaluationDialog(QDialog):
         index = self.model_box.findData(str(chosen)) if chosen else 0
         self.model_box.setCurrentIndex(max(index, 0))
 
-    def _fill_splits(self):
+    def _fill_splits(self, split=None):
         self.split_box.clear()
-        for split, word in (("test", "Test images"), ("val", "Validation images")):
-            images, skipped = evaluate.split_images(self.project_root, split)
-            text = f"{word} ({len(images)} annotated)"
-            self.split_box.addItem(text, split)
+        self.split_counts = {}
+        for key in ("test", "val"):
+            images, skipped = evaluate.split_images(self.project_root, key)
+            self.split_counts[key] = len(images)
+            self.split_box.addItem(f"{MODES[key]['set']} ({len(images)} annotated)", key)
             self.split_box.setItemData(
                 self.split_box.count() - 1,
-                f"{len(images)} annotated, {skipped} not annotated yet (left out)."
-                + ("" if split == "test" else "\nThe validation images chose the best epoch "
-                   "during training, so the score on them is a little too good."),
-                Qt.ItemDataRole.ToolTipRole)
-        if not evaluate.split_images(self.project_root, "test")[0]:
-            self.split_box.setCurrentIndex(1)
+                f"{MODES[key]['tip']}\n{len(images)} annotated, {skipped} not annotated "
+                "yet (left out).", Qt.ItemDataRole.ToolTipRole)
+        if split is None:               # no choice made: the test set, if it has images
+            split = "test" if self.split_counts["test"] else "val"
+        self.split_box.setCurrentIndex(max(self.split_box.findData(split), 0))
+
+    def split(self) -> str:
+        """"test" (evaluation) or "val" (validation)."""
+        return self.split_box.currentData() or "test"
+
+    def _apply_mode(self):
+        """Title, badge, button and wording of the chosen set."""
+        words = mode(self.split())
+        self.setWindowTitle(words["window"])
+        self.title_label.setText(words["title"])
+        self.title_label.setToolTip(words["tip"])
+        self.split_badge.setText(words["badge"])
+        self.split_badge.setToolTip(words["tip"])
+        self.split_badge.setStyleSheet(f"color: {words['colour']}; "
+                                       f"background: {_tint(words['colour'], 0.16)};")
+        self.test_button.setText(f"  {words['verb']}")
+        self.test_button.setToolTip(f"{words['verb']} the model on the "
+                                    f"{words['set'].lower()}")
+        self.empty_title.setText(words["done"])
+        self.empty_text.setText(
+            f"Choose a model and press <b>{words['verb']}</b>. It takes from seconds to "
+            "a few minutes, and the results are kept for next time.")
+
+    def _split_changed(self):
+        logger.info("Test Trained Model: switched to the %s", mode(self.split())["set"])
+        self._apply_mode()
+        self._check_export()
+        self._load_saved()
 
     def _model_activated(self, index):
         if self.model_box.itemData(index) != BROWSE:
@@ -552,6 +794,11 @@ class EvaluationDialog(QDialog):
         elif self._export_outdated():
             problems.append("Your masks changed since the last export; the test uses the "
                             "exported ones. Export again to test on the current masks.")
+        elif not getattr(self, "split_counts", {}).get(self.split()):
+            words = mode(self.split())
+            problems.append(f"The {words['set'].lower()} has no annotated images. Export "
+                            "again with a share for it (File → Export Annotations), or "
+                            "choose the other set.")
         if not self.model_box.count() or self.model_path() is None:
             problems.append("No trained model in this project yet (Model → Train Custom "
                             "Model), or browse for one.")
@@ -579,13 +826,12 @@ class EvaluationDialog(QDialog):
         path = self.model_path()
         self._show_state("empty")
         self.folder_button.setEnabled(False)
-        self.png_button.setEnabled(False)
         if not path:
             return
-        out = evaluate.output_dir_for(path, self.project_root)
-        result = evaluate.load_result(out)
+        result, out = evaluate.saved_result_for(path, self.project_root, self.split())
         if result:
-            logger.info("Showing the saved test results of %s from %s", path, out)
+            logger.info("Showing the saved %s results of %s from %s",
+                        mode(self.split())["set"].lower(), path, out)
             self.show_result(result, out)
 
     # -------------------------------------------------------------- run
@@ -597,19 +843,22 @@ class EvaluationDialog(QDialog):
 
     def start(self):
         path = self.model_path()
-        if path is None or not (self.project_root / "data.yaml").is_file() or self.running():
+        if (path is None or not (self.project_root / "data.yaml").is_file()
+                or not self.split_counts.get(self.split()) or self.running()):
             self._check_export()
             return
-        out = evaluate.output_dir_for(path, self.project_root)
+        out = evaluate.output_dir_for(path, self.project_root, self.split())
         request = {"model": path, "data": str(self.project_root / "data.yaml"),
-                   "split": self.split_box.currentData(), "output_dir": str(out),
+                   "split": self.split(), "output_dir": str(out),
                    "device": "auto", **self.settings()}
         logger.info("Test Trained Model: %s on the %s images -> %s (settings %s)", path,
                     request["split"], out, self.settings())
         self.result_dir = out
         self.log_view.clear()
         self._show_state("running")
-        self.running_title.setText(f"Testing {self.model_box.currentText()}…")
+        self.running_title.setText(f"{mode(self.split())['doing']} "
+                                   f"{self.model_box.currentText()} on the "
+                                   f"{mode(self.split())['set'].lower()}…")
         self.progress.setVisible(True)
         self.last_line.setText("Starting…")
         self.last_line.setVisible(True)
@@ -647,7 +896,7 @@ class EvaluationDialog(QDialog):
             return
         reason = next((line for line in reversed(self.log_view.toPlainText().splitlines())
                        if "failed" in line.lower()), "")
-        self.notice.setText(("Stopped." if outcome == "stopped" else "The test did not finish. ")
+        self.notice.setText(("Stopped." if outcome == "stopped" else "The run did not finish. ")
                             + reason.replace("Evaluation failed: ", ""))
         self.notice.setVisible(True)
         self._show_state("results")
@@ -670,30 +919,16 @@ class EvaluationDialog(QDialog):
     # ---------------------------------------------------------- results
     def show_result(self, result, out):
         self.result, self.result_dir = result, Path(out)
-        overall, counts = result["overall"], result["counts"]
-        objects = sum(r["objects"] for r in result["per_image"])
-        said = counts["correct"] + counts["wrong_class"] + counts["extra"]
-        self.tiles["Objects found"].set(_percent(overall["recall"]),
-                                        f"{counts['correct']} of {objects}")
-        self.tiles["Masks that were right"].set(_percent(overall["precision"]),
-                                                f"{counts['correct']} of {said}")
-        self.tiles["Mask score (mAP50-95)"].set(_score(overall["map"]), "0 to 1, higher is better")
-        self.tiles["mAP50"].set(_score(overall["map50"]), "outlines roughly right")
-        split = "test" if result["split"] == "test" else "validation"
-        self.about.setText(
-            f"{Path(result['model']).name}, tested {result['when']} on {result['images']} "
-            f"annotated {split} images ({result['skipped']} not annotated, left out). "
-            f"A mask counts as found when it overlaps the annotated object by "
-            f"{result['iou_match']:.0%} or more and scores at least {result['conf']:g}; "
-            f"masks overlapping more than {result.get('nms_iou', evaluate.NMS_IOU):.0%} "
-            f"were merged; image size {result.get('imgsz', '?')}.")
+        self.metrics.set_result(result)
+        self.about.setText(meta_line(result))
+        self.split_note.setVisible(result.get("split", "test") != "test")
         self._fill_images(result)
         self._fill_classes(result)
         self._fill_mixups(result)
+        self._fill_yolo(result)
         self._show_state("results")
         self.folder_button.setEnabled(True)
-        self.png_button.setEnabled(True)
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.metrics_page)
         if self.images.rowCount():
             self.images.selectRow(0)
 
@@ -714,30 +949,69 @@ class EvaluationDialog(QDialog):
                                                 bold=bool(n) and key != "objects"))
 
     def _fill_classes(self, result):
-        rows = result["classes"]
-        self.classes.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            note = ""
-            if not row["objects"]:
-                note = "none in the test images"
-            elif row["objects"] < FEW_OBJECTS:
-                note = "few objects: rough score"
-            values = [row["name"], row["objects"], _percent(row["recall"]),
-                      _percent(row["precision"]), _score(row["map50"]), _score(row["map"]), note]
-            colours = {2: _level_colour(row["recall"]), 3: _level_colour(row["precision"]),
-                       4: _level_colour(row["map50"])}
-            for c, value in enumerate(values):
-                self.classes.setItem(r, c, _item(value, align_right=c not in (0, 6),
-                                                 colour=colours.get(c), bold=c in colours))
+        """One row per class and "all" first: counts and metrics at the chosen
+        thresholds; and the same as bars."""
+        counts = class_counts(result)
+        overall, totals = result["overall"], result["counts"]
+        objects = sum(r["objects"] for r in result["per_image"])
+        said = totals["correct"] + totals["wrong_class"] + totals["extra"]
+        rows = [{"name": "all", "images": result["images"], "objects": objects,
+                 "tp": totals["correct"], "fp": said - totals["correct"],
+                 "fn": objects - totals["correct"], "precision": overall["precision"],
+                 "recall": overall["recall"], "map50": overall["map50"],
+                 "map": overall["map"], "note": ""}]
+        for row in result["classes"]:
+            c = counts[row["name"]]
+            note = ("no instances in these images" if not row["objects"] else
+                    f"n < {FEW_OBJECTS}: uncertain" if row["objects"] < FEW_OBJECTS else "")
+            rows.append({"name": row["name"], "images": row.get("images"),
+                         "objects": row["objects"], "tp": c["tp"], "fp": c["fp"],
+                         "fn": row["objects"] - c["tp"], "precision": row["precision"],
+                         "recall": row["recall"], "map50": row["map50"], "map": row["map"],
+                         "note": note})
         for name in result.get("not_scored") or []:
-            r = self.classes.rowCount()
-            self.classes.insertRow(r)
-            self.classes.setItem(r, 0, _item(name, align_right=False))
-            self.classes.setItem(r, 6, _item("not scored: the model does not know it",
-                                             align_right=False))
+            rows.append({"name": name, "note": "not scored: not a class of the model"})
+        self.classes.setRowCount(len(rows))
+        bars = []
+        for r, row in enumerate(rows):
+            p, rec = row.get("precision"), row.get("recall")
+            f1 = evaluate.f1(p, rec) if p is not None and rec is not None else None
+            values = [row["name"], row.get("images"), row.get("objects"), row.get("tp"),
+                      row.get("fp"), row.get("fn"), _score(p), _score(rec), _score(f1),
+                      _score(row.get("map50")), _score(row.get("map")), row["note"]]
+            raw = {6: p, 7: rec, 8: f1, 9: row.get("map50"), 10: row.get("map")}
+            for c, value in enumerate(values):
+                item = _item(value, align_right=c not in (0, NOTE), bold=r == 0)
+                if raw.get(c) is not None:       # unrounded, for Export data…
+                    item.setData(Qt.ItemDataRole.UserRole, float(raw[c]))
+                self.classes.setItem(r, c, item)
+            if "tp" in row and row["objects"]:
+                bars.append((row["name"], {"Precision": p, "Recall": rec, "F1": f1,
+                                           "Mask mAP50": row["map50"],
+                                           "Mask mAP50-95": row["map"]}))
+        self.classes.setColumnHidden(NOTE, not any(row["note"] for row in rows))
+        self._fit_height(self.classes, 10)
+        self.metric_bars.set_rows(bars)
+        self.classes_note.setText(
+            f"Masks · confidence ≥ {result['conf']:g} · IoU match ≥ "
+            f"{result['iou_match']:.2f} · NMS IoU "
+            f"{result.get('nms_iou', evaluate.NMS_IOU):.2f} · mAP over all confidences, "
+            f"as COCO (101 points, IoU 0.50–0.95)")
+
+    @staticmethod
+    def _fit_height(table, most):
+        """As tall as its rows (at most `most`, then it scrolls)."""
+        header = table.horizontalHeader().sizeHint().height() or 32
+        rows = max(1, min(table.rowCount(), most))
+        table.setFixedHeight(header + rows * table.verticalHeader().defaultSectionSize() + 4)
 
     def _fill_mixups(self, result):
         self.mixups.set_result(result)
+        self.breakdown.set_result(result)
+        self.confusion_note.setText(
+            f"Matched objects · confidence ≥ {result['conf']:g} · IoU match ≥ "
+            f"{result['iou_match']:.2f} · NMS IoU "
+            f"{result.get('nms_iou', evaluate.NMS_IOU):.2f}")
 
     def _show_picture(self, row):
         if self.result is None or not 0 <= row < len(self.result["per_image"]):
@@ -760,22 +1034,6 @@ class EvaluationDialog(QDialog):
         self.main.go_to_image(index)
         self.main.raise_()
         self.main.activateWindow()
-
-    def save_png(self, path=None):
-        """Save the results as one PNG page (asks where, unless `path`)."""
-        if self.result is None:
-            return False
-        if path is None:
-            default = Path(self.result_dir) / f"test_report_{Path(self.result['model']).stem}.png"
-            path, _ = QFileDialog.getSaveFileName(self, "Save the results as a picture",
-                                                  str(default), "PNG picture (*.png)")
-            if not path:
-                return False
-        if save_report(self, path):
-            return True
-        self.notice.setText(f"Could not save {path}: is the folder writable?")
-        self.notice.setVisible(True)
-        return False
 
     def open_folder(self):
         if self.result_dir and Path(self.result_dir).is_dir():
